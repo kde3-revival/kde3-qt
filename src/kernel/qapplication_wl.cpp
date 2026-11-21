@@ -1176,11 +1176,9 @@ int QApplication::processEvent_wl( QWSEvent* event )
 	    bool block_event = FALSE;
 	    bool paint_event = FALSE;
 	    switch ( event->type ) {
-	    case QWSEvent::Focus:
-		if ( !((QWSFocusEvent*)event)->simpleData.get_focus )
-		    break;
-		block_event = TRUE;
-		break;
+	    // the compositor's keyboard focus is not blocked (as on X11,
+	    // qt_try_modal): a window that gets it while a modal widget is
+	    // up (KIO's NetAccess, a dialog closing) must become active
 	    case QWSEvent::Mouse:		// disallow mouse/key events
 	    case QWSEvent::Key:
 		block_event = TRUE;

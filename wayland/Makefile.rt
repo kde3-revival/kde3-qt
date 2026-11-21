@@ -83,3 +83,10 @@ $(TEST): $(SRCROOT)/wayland/test/wltest.cpp $(BUILD)/moc/moc_wltest.cpp $(LIB)
 	$(CXX) $(CXXFLAGS) -I$(SRCROOT)/wayland/test -o $@ $(SRCROOT)/wayland/test/wltest.cpp \
 	    $(BUILD)/moc/moc_wltest.cpp -L$(BUILD)/lib -lkde3-qt -Wl,-rpath,'$$ORIGIN/../lib' -Wl,--no-undefined
 test: $(TEST)
+
+# Runtime-platform tests without moc: rtinit (start-up), rtbench (X11 speed)
+RTTESTS := $(BUILD)/bin/rtinit $(BUILD)/bin/rtbench
+$(BUILD)/bin/rt%: $(SRCROOT)/wayland/test/rt%.cpp $(LIB)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -o $@ $< -L$(BUILD)/lib -lkde3-qt -Wl,-rpath,'$$ORIGIN/../lib' -Wl,--no-undefined
+test: $(RTTESTS)

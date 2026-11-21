@@ -36,6 +36,9 @@
 #include "qwindowsystem_qws.h"
 #include "qwsdisplay_qws.h"
 #include "qplatform_p.h"
+#include "qobjectlist.h"
+#include "qwidgetlist.h"
+#include "qwidget_wl_p.h"
 #if defined(QT_THREAD_SUPPORT)
 #include "qthread.h"
 #endif
@@ -43,6 +46,11 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <wayland-client.h>
+// X.h (for the fake visual) defines names of Qt's events
+#undef KeyPress
+#undef KeyRelease
+#undef AnyButton
+#undef None
 #include <stdlib.h>
 #include <string.h>
 #include <locale.h>
@@ -654,27 +662,32 @@ void QWSDisplay::convertSelection( int winId, int selectionProperty, const QStri
     d->sendCommand( cmd );
 }
 
+// Wayland: the cursor goes to the server as ARGB32 pixels (X11 semantics:
+// bitmap 1 = black, 0 = white, mask 0 = transparent)
 void QWSDisplay::defineCursor(int id, const QBitmap &curs, const QBitmap &mask,
 			    int hotX, int hotY)
 {
     QImage cursImg = curs.convertToImage();
     QImage maskImg = mask.convertToImage();
+    int w = curs.width(), h = curs.height();
+    if ( w <= 0 || h <= 0 || mask.width() != w || mask.height() != h )
+	return;
 
     QWSDefineCursorCommand cmd;
-    cmd.simpleData.width = curs.width();
-    cmd.simpleData.height = curs.height();
+    cmd.simpleData.width = w;
+    cmd.simpleData.height = h;
     cmd.simpleData.hotX = hotX;
     cmd.simpleData.hotY = hotY;
     cmd.simpleData.id = id;
 
-    int dataLen = cursImg.numBytes();
-
-    unsigned char *data = new unsigned char [dataLen*2];
-    memcpy(data, cursImg.bits(), dataLen);
-    memcpy(data + dataLen, maskImg.bits(), dataLen);
-
-    cmd.setData( (char*)data, dataLen*2 );
-    delete [] data;
+    QMemArray<Q_UINT32> argb( w * h );
+    for ( int y = 0; y < h; y++ )
+	for ( int x = 0; x < w; x++ ) {
+	    bool opaque = qGray( maskImg.pixel( x, y ) ) < 128;
+	    bool black = qGray( cursImg.pixel( x, y ) ) < 128;
+	    argb[y * w + x] = !opaque ? 0 : black ? 0xff000000 : 0xffffffff;
+	}
+    cmd.setData( (char*)argb.data(), w * h * 4 );
     d->sendCommand( cmd );
 }
 
@@ -752,21 +765,918 @@ void QWSDisplay::setRawMouseEventFilter( void (*filter)(QWSMouseEvent *) )
 
 
 /*****************************************************************************
-  Hooks of the server (qwindowsystem_wayland.cpp) into the input and
-  clipboard code; TODO (runtime-platform step 6): port the event
-  translation (QETWidget) and qclipboard_qws.cpp
+  Event translation: the QWS events of the in-process server become Qt
+  events (qapplication_qws.cpp of the prototype: QApplication::
+  qwsProcessEvent and QETWidget, here processEvent_wl and QETWidgetWl)
+ *****************************************************************************/
+
+extern bool qt_tryAccelEvent( QWidget*, QKeyEvent* );	// qaccel.cpp
+extern bool qt_tryModalHelper( QWidget *widget, QWidget **rettop ); // qapplication.cpp
+extern bool qt_modal_state();				// qapplication_x11.cpp
+extern void qt_set_paintevent_clipping( QPaintDevice* dev, const QRegion& region );
+extern void qt_clear_paintevent_clipping();
+extern void qwsUpdateActivePainters();			// qpainter_wl.cpp
+
+static int	mouseButtonPressed   = 0;	// last mouse button pressed
+static int	mouseButtonPressTime = 0;	// when was a button pressed
+static short	mouseXPos, mouseYPos;		// mouse position in act window
+static int	mouse_x_root = -1;
+static int	mouse_y_root = -1;
+static int	mouse_state = 0;
+
+static QWidget *popupButtonFocus = 0;
+static QWidget *popupOfPopupButtonFocus = 0;
+static bool	popupCloseDownMode = FALSE;
+static bool	popupGrabOk = FALSE;
+static int	openPopupCount = 0;
+static QGuardedPtr<QWidget> *mouseInWidget = 0;
+static QGuardedPtr<QWidget> *activeBeforePopup = 0; // focus handling with popups
+static QWidget *wl_button_down = 0;		// widget got last button-down
+
+class QETWidgetWl : public QWidget		// event translator widget
+{
+public:
+    void setWState( WFlags f )		{ QWidget::setWState(f); }
+    void clearWState( WFlags f )	{ QWidget::clearWState(f); }
+    bool translateMouseEvent( const QWSMouseEvent *, int oldstate );
+    bool translateKeyEvent( const QWSKeyEvent *, bool grab );
+    bool translateRegionModifiedEvent( const QWSRegionModifiedEvent * );
+#ifndef QT_NO_WHEELEVENT
+    bool translateWheelEvent( int global_x, int global_y, int delta, int state, Orientation );
+#endif
+    void repaintHierarchy( QRegion r, bool post );
+    void repaintDecoration( QRegion r, bool post );
+
+    bool raiseOnClick()
+    {
+	// With limited windowmanagement/taskbar/etc., raising big windows
+	// (eg. spreadsheet) over the top of everything else (eg. calculator)
+	// is just annoying.
+	return !isMaximized() && !isFullScreen();
+    }
+};
+
+// The pointer left our surfaces (wl_pointer.leave): the widget it was in
+// gets its Leave, and the cursor is set again when it comes back
+void qt_wl_pointer_left()
+{
+    if ( !mouseInWidget || QWidget::mouseGrabber() || wl_button_down )
+	return;
+    if ( *mouseInWidget ) {
+	QEvent leave( QEvent::Leave );
+	QApplication::sendEvent( *mouseInWidget, &leave );
+	(*mouseInWidget) = 0;
+    }
+    qt_last_cursor = 0xffffffff;
+}
+
+#ifndef QT_NO_WHEELEVENT
+// wl_pointer axis: as on X11, to the widget under the pointer (w), up its
+// parents (QApplication::notify), then to the focus widget
+bool QETWidgetWl::translateWheelEvent( int global_x, int global_y, int delta, int state,
+				       Orientation orient )
+{
+    {
+	QWidget* popup = qApp->activePopupWidget();
+	if ( popup && topLevelWidget() != popup )
+	    popup->close();
+	QWheelEvent e( mapFromGlobal(QPoint( global_x, global_y)),
+		       QPoint(global_x, global_y), delta, state, orient );
+	if ( QApplication::sendSpontaneousEvent( this, &e ) )
+	    return TRUE;
+    }
+    QWidget *w = this;
+    if ( w != qApp->focusWidget() && ( w = qApp->focusWidget() ) ) {
+	QWidget* popup = qApp->activePopupWidget();
+	if ( popup && w != popup )
+	    popup->hide();
+	QWheelEvent e( mapFromGlobal(QPoint( global_x, global_y)),
+		       QPoint(global_x, global_y), delta, state, orient );
+	if ( QApplication::sendSpontaneousEvent( w, &e ) )
+	    return TRUE;
+    }
+    return FALSE;
+}
+#endif
+
+bool qt_wl_wheel( QWidget *w, const QPoint &gp, int delta, int state, int orient )
+{
+#ifndef QT_NO_WHEELEVENT
+    return ((QETWidgetWl*)w)->translateWheelEvent( gp.x(), gp.y(), delta, state,
+						   (Qt::Orientation)orient );
+#else
+    return FALSE;
+#endif
+}
+
+/*****************************************************************************
+  Routines to find a Qt widget from a screen position
+ *****************************************************************************/
+
+QWidget *QApplication::findWidget_wl( const QObjectList& list,
+				      const QPoint &pos, bool rec )
+{
+    QWidget *w;
+    QObjectListIt it( list );
+    it.toLast();
+    QSize s( qt_screen->width(), qt_screen->height() );
+    while ( it.current() ) {
+	if ( it.current()->isWidgetType() ) {
+	    w = (QWidget*)it.current();
+	    if ( w->isVisible() && w->geometry().contains(pos)
+		 && w->requestedRegion().contains( qt_screen->mapToDevice( w->mapToGlobal(w->mapFromParent(pos)), s ) ) ) {
+		if ( !rec )
+		    return w;
+		QWidget *c = findChildWidget_wl( w, w->mapFromParent(pos) );
+		return c ? c : w;
+	    }
+	}
+	--it;
+    }
+    return 0;
+}
+
+QWidget *QApplication::findChildWidget_wl( const QWidget *p, const QPoint &pos )
+{
+    if ( p->children() )
+	return findWidget_wl( *p->children(), pos, TRUE );
+    return 0;
+}
+
+QWidget *QApplication::widgetAt_wl( int x, int y, bool child )
+{
+    QWidgetList *list = topLevelWidgets();
+    if ( !list )
+	return 0;
+    QPoint pos( x, y );
+    QSize s( qt_screen->width(), qt_screen->height() );
+    QWidget *found = 0;
+    QWidgetListIt it( *list );
+    it.toLast();
+    while ( it.current() ) {
+	QWidget *w = it.current();
+	--it;
+	if ( w == QApplication::desktop() )
+	    continue;
+	if ( w->isVisible() && w->geometry().contains(pos)
+	     && w->allocatedRegion().contains( qt_screen->mapToDevice( w->mapToGlobal(w->mapFromParent(pos)), s ) ) ) {
+	    found = w;
+	    if ( child ) {
+		QWidget *c = findChildWidget_wl( w, w->mapFromParent(pos) );
+		if ( c )
+		    found = c;
+	    }
+	    break;
+	}
+    }
+    delete list;
+    return found;
+}
+
+/*****************************************************************************
+  Cursors: the override cursor and QWidget's cursor on Wayland
+ *****************************************************************************/
+
+#ifndef QT_NO_CURSOR
+// the cursor of the widget under the pointer, or of the grabber, again
+static void qt_wl_reselect_cursor()
+{
+    if ( !qt_fbdpy )
+	return;
+    QWidget *w = QWidget::mouseGrabber();
+    if ( !w && qt_last_x )
+	w = QApplication::widgetAt( *qt_last_x, *qt_last_y, TRUE );
+    if ( !w ) {
+	qt_last_cursor = 0xffffffff;		// set again when the pointer moves
+	return;
+    }
+    QCursor *oc = QApplication::overrideCursor();
+    if ( oc ) {
+	qt_fbdpy->selectCursor( w, (int)oc->handle() );
+	return;
+    }
+    // the first widget with a cursor of its own, as in processEvent_wl
+    QWidget *pw = w;
+    while ( pw && !pw->testWState( Qt::WState_OwnCursor ) )
+	pw = pw->parentWidget();
+    if ( pw && pw->isEnabled() )
+	qt_fbdpy->selectCursor( w, (int)pw->cursor().handle() );
+    else
+	qt_fbdpy->selectCursor( w, Qt::ArrowCursor );
+}
+
+// the pointer position (the last mouse event the server sent)
+QPoint qt_wl_cursor_pos()
+{
+    return qt_last_x ? QPoint( *qt_last_x, *qt_last_y ) : QPoint();
+}
+
+// QCursor::update() on Wayland: the id the server knows the cursor by;
+// the standard shapes are their own ids, bitmap cursors are defined
+// with a new one (as on QWS)
+unsigned long qt_wl_cursor_id( int shape, const QBitmap *bm, const QBitmap *mask,
+			       int hotX, int hotY )
+{
+    static int nextCursorId = Qt::BitmapCursor + 1;
+    if ( shape != Qt::BitmapCursor )
+	return shape;
+    int id = nextCursorId++;
+    if ( qt_fbdpy && bm && mask )
+	qt_fbdpy->defineCursor( id, *bm, *mask, hotX, hotY );
+    return id;
+}
+
+// QApplication::setOverrideCursor() and restoreOverrideCursor() have
+// changed the stack (qapplication_x11.cpp)
+void qt_wl_override_cursor_changed()
+{
+    qws_overrideCursor = QApplication::overrideCursor() != 0;
+    qt_wl_reselect_cursor();
+}
+
+// qt_x11_enforce_cursor() (qwidget_x11.cpp): the cursor of w changed
+void qt_wl_enforce_cursor( QWidget * )
+{
+    qt_wl_reselect_cursor();
+}
+#endif
+
+/*****************************************************************************
+  The event dispatcher
+ *****************************************************************************/
+
+int QApplication::processEvent_wl( QWSEvent* event )
+{
+    int oldstate = -1;
+    bool isMove = FALSE;
+    if ( event->type == QWSEvent::Mouse ) {
+	QWSMouseEvent::SimpleData &mouse = event->asMouse()->simpleData;
+	isMove = mouse_x_root != mouse.x_root || mouse_y_root != mouse.y_root;
+	oldstate = mouse_state;
+	mouse_x_root = mouse.x_root;
+	mouse_y_root = mouse.y_root;
+	mouse_state = mouse.state;
+    }
+
+    if ( event->type == QWSEvent::PropertyReply ) {
+	QWSPropertyReplyEvent *e = (QWSPropertyReplyEvent*)event;
+	int len = e->simpleData.len;
+	char *data;
+	if ( len <= 0 ) {
+	    data = 0;
+	} else {
+	    data = new char[len];
+	    memcpy( data, e->data, len ) ;
+	}
+	qt_fbdpy->getPropertyLen = len;
+	qt_fbdpy->getPropertyData = data;
+	return 0;
+    }
+
+    QETWidgetWl *widget = (QETWidgetWl*)QWidget::find( (WId)event->window() );
+
+    QETWidgetWl *keywidget=0;
+    bool grabbed=FALSE;
+    if ( event->type==QWSEvent::Key ) {
+	keywidget = (QETWidgetWl*)QWidget::keyboardGrabber();
+	if ( keywidget ) {
+	    grabbed = TRUE;
+	} else {
+	    if ( focus_widget && focus_widget->isVisible() )
+		keywidget = (QETWidgetWl*)focus_widget;
+	    else if ( widget )
+		keywidget = (QETWidgetWl*)widget->topLevelWidget();
+	}
+    } else if ( event->type==QWSEvent::MaxWindowRect ) {
+	servermaxrect=TRUE;
+	QRect r = ((QWSMaxWindowRectEvent*)event)->simpleData.rect;
+	setMaxWindowRect(r);
+	return 0;
+    } else if ( widget && event->type==QWSEvent::Mouse ) {
+	// The mouse event is to one of my top-level widgets
+	// which one?
+	const int btnMask = LeftButton | RightButton | MidButton;
+	QPoint p(event->asMouse()->simpleData.x_root,
+		 event->asMouse()->simpleData.y_root);
+	int mouseButtonState = event->asMouse()->simpleData.state & btnMask;
+	static int btnstate = 0;
+
+	QETWidgetWl *w = (QETWidgetWl*)QWidget::mouseGrabber();
+	if ( w && !mouseButtonState && qt_pressGrab == w )
+	    qt_pressGrab = 0;
+	if (w) {
+	    // Our mouse is grabbed - send it.
+	    widget = w;
+	    btnstate = mouseButtonState;
+	} else {
+	    static QWidget *gw = 0;
+	    // Three jobs to do here:
+	    // 1. find the child widget this event belongs to.
+	    // 2. make sure the cursor is correct.
+	    // 3. handle implicit mouse grab due to button press.
+	    w = widget; // w is the widget the cursor is in.
+	    QSize s( qt_screen->width(), qt_screen->height() );
+	    QPoint dp = qt_screen->mapToDevice( p, s );
+	    if ( widget->wl()->alloc_region.contains(dp) ) {
+		// Find the child widget that the cursor is in.
+		w = (QETWidgetWl*)findChildWidget_wl(widget, widget->mapFromParent(p));
+		w = w ? (QETWidgetWl*)w : widget;
+#ifndef QT_NO_CURSOR
+		// Update Cursor.
+		if ( !gw || gw != w || qt_last_cursor == 0xffffffff ) {
+		    QCursor *curs = app_cursor;
+		    QWidget *pw = w;
+		    // If this widget has no cursor set, try parent.
+		    while ( !curs && pw ) {
+			if ( pw->testWState(WState_OwnCursor) )
+			    curs = (QCursor*)&pw->cursor();
+			else
+			    pw = pw->parentWidget();
+		    }
+		    if ( !qws_overrideCursor ) {
+			if (curs)
+			    qt_fbdpy->selectCursor(widget, (int)curs->handle());
+			else
+			    qt_fbdpy->selectCursor(widget, ArrowCursor);
+		    }
+		}
+#endif
+		gw = w;
+	    } else {
+		// This event is not for any of our widgets
+		gw = 0;
+	    }
+	    if ( mouseButtonState && !btnstate ) {
+		// The server has grabbed the mouse for us.
+		// Remember which of my widgets has it.
+		qt_pressGrab = w;
+		if ( !widget->isActiveWindow() &&
+		     ( !qt_modal_state() || QApplication::activeModalWidget() == widget ) &&
+		     !widget->testWFlags(WStyle_NoBorder|WStyle_Tool) ) {
+		    widget->setActiveWindow();
+		    if ( widget->raiseOnClick() )
+			widget->raise();
+		}
+	    }
+	    btnstate = mouseButtonState;
+	    widget = w;
+	}
+    }
+
+    if ( !widget ) {				// don't know this window
+	if ( !QWidget::mouseGrabber() )
+	    qt_last_cursor = 0xffffffff; // cursor can be changed by another application
+
+	QWidget* popup = QApplication::activePopupWidget();
+	if ( popup ) {
+	    // Danger - make sure we don't lock the server
+	    switch ( event->type ) {
+	    case QWSEvent::Mouse:
+	    case QWSEvent::Key:
+		do {
+		    popup->close();
+		} while ( (popup = qApp->activePopupWidget()) );
+		return 1;
+	    }
+	}
+	if ( mouseInWidget && *mouseInWidget ) {
+	    QEvent leave( QEvent::Leave );
+	    QApplication::sendSpontaneousEvent( *mouseInWidget, &leave );
+	    (*mouseInWidget) = 0;
+	}
+	return -1;
+    }
+
+    if ( qt_modal_state() ) {			// modal event handling
+	QWidget *top = 0;
+	if ( !qt_tryModalHelper( widget, &top ) ) {
+	    bool block_event = FALSE;
+	    bool paint_event = FALSE;
+	    switch ( event->type ) {
+	    case QWSEvent::Focus:
+		if ( !((QWSFocusEvent*)event)->simpleData.get_focus )
+		    break;
+		block_event = TRUE;
+		break;
+	    case QWSEvent::Mouse:		// disallow mouse/key events
+	    case QWSEvent::Key:
+		block_event = TRUE;
+		break;
+	    case QWSEvent::RegionModified:
+		paint_event = TRUE;
+		break;
+	    }
+	    if ( top && top->parentWidget() == 0 && (block_event || paint_event) )
+		top->raise();
+	    if ( block_event )
+		return 1;
+	}
+    }
+
+    if ( !mouseInWidget )
+	mouseInWidget = new QGuardedPtr<QWidget>;
+
+    switch ( event->type ) {
+
+    case QWSEvent::Mouse: {			// mouse event
+	QWSMouseEvent *me = event->asMouse();
+	QWSMouseEvent::SimpleData &mouse = me->simpleData;
+
+	//  Translate a QWS event into separate move
+	// and press/release events
+	// Beware of reentrancy: we can enter a modal state
+	// inside translateMouseEvent
+
+	if ( isMove ) {
+	    QWSMouseEvent move = *me;
+	    move.simpleData.state = oldstate;
+	    widget->translateMouseEvent( &move, oldstate );
+	}
+	if ( (mouse.state&MouseButtonMask) != (oldstate&MouseButtonMask) ) {
+	    widget->translateMouseEvent( me, oldstate );
+	}
+	if ( wl_button_down && ( mouse_state & MouseButtonMask ) == 0 )
+	    wl_button_down = 0;
+
+	break;
+    }
+    case QWSEvent::Key:				// keyboard event
+	if ( keywidget ) // should always exist
+	    keywidget->translateKeyEvent( (QWSKeyEvent*)event, grabbed );
+	break;
+
+    case QWSEvent::RegionModified:
+	widget->translateRegionModifiedEvent( (QWSRegionModifiedEvent*)event );
+	break;
+
+    case QWSEvent::Focus:
+	if ( ((QWSFocusEvent*)event)->simpleData.get_focus ) {
+	    if ( widget == (QWidget *)desktop() )
+		return TRUE; // not interesting
+	    if ( inPopupMode() ) {
+		//someone might have deleted or hidden the old focus widget
+		if ( !activeBeforePopup )
+		    activeBeforePopup = new QGuardedPtr<QWidget>;
+		if ( !*activeBeforePopup || !(*activeBeforePopup)->isVisible() )
+		    (*activeBeforePopup) = widget;
+		// otherwise, it was just some delayed focus event to ignore
+		break;
+	    }
+	    setActiveWindow(widget);
+	    if ( active_window )
+		((QETWidgetWl *)active_window)->repaintDecoration(desktop()->rect(), FALSE);
+
+	    QWidget *w = widget->focusWidget();
+	    while ( w && w->focusProxy() )
+		w = w->focusProxy();
+	    if ( w && w->isFocusEnabled() )
+		w->setFocus();
+	    else
+		widget->focusNextPrevChild( TRUE );
+	    if ( !focus_widget ) {
+		if ( widget->focusWidget() )
+		    widget->focusWidget()->setFocus();
+		else
+		    widget->topLevelWidget()->setFocus();
+	    }
+	} else {	// lost focus
+	    if ( widget == (QWidget *)desktop() )
+		return TRUE; // not interesting
+	    if ( focus_widget && !inPopupMode() ) {
+		QETWidgetWl *old = (QETWidgetWl *)active_window;
+		setActiveWindow(0);
+		qt_last_cursor = 0xffffffff;
+		if (old)
+		    old->repaintDecoration(desktop()->rect(), FALSE);
+	    }
+	}
+	break;
+
+    case QWSEvent::WindowOperation:
+	if ( (QWidget *)widget == desktop() )
+	    return TRUE;
+	switch ( ((QWSWindowOperationEvent *)event)->simpleData.op ) {
+	    case QWSWindowOperationEvent::Show:
+		widget->show();
+		break;
+	    case QWSWindowOperationEvent::Hide:
+		widget->hide();
+		break;
+	    case QWSWindowOperationEvent::ShowMaximized:
+		widget->showMaximized();
+		break;
+	    case QWSWindowOperationEvent::ShowMinimized:
+		widget->showMinimized();
+		break;
+	    case QWSWindowOperationEvent::ShowNormal:
+		widget->showNormal();
+		break;
+	    case QWSWindowOperationEvent::Close:
+		widget->close();
+		break;
+	}
+	break;
+    default:
+	break;
+    }
+
+    return 0;
+}
+
+/*****************************************************************************
+  Popup widget mechanism
+ *****************************************************************************/
+
+void QApplication::openPopup_wl( QWidget *popup )
+{
+    openPopupCount++;
+    if ( !popupWidgets ) {			// create list
+	popupWidgets = new QWidgetList;
+	Q_CHECK_PTR( popupWidgets );
+	if ( !activeBeforePopup )
+	    activeBeforePopup = new QGuardedPtr<QWidget>;
+	(*activeBeforePopup) = active_window;
+
+	/* only grab if you are the first/parent popup */
+	qt_fbdpy->grabMouse( popup, TRUE );
+	qt_fbdpy->grabKeyboard( popup, TRUE );
+	popupGrabOk = TRUE;
+    }
+    popupWidgets->append( popup );		// add to end of list
+
+    // popups are not focus-handled by the window system (the first
+    // popup grabbed the keyboard), so we have to do that manually: A
+    // new popup gets the focus
+    QFocusEvent::setReason( QFocusEvent::Popup );
+    active_window = popup;
+    if (active_window->focusWidget())
+	active_window->focusWidget()->setFocus();
+    else
+	active_window->setFocus();
+    QFocusEvent::resetReason();
+}
+
+void QApplication::closePopup_wl( QWidget *popup )
+{
+    if ( !popupWidgets )
+	return;
+
+    popupWidgets->removeRef( popup );
+    if (popup == popupOfPopupButtonFocus) {
+	popupButtonFocus = 0;
+	popupOfPopupButtonFocus = 0;
+    }
+    if ( popupWidgets->count() == 0 ) {		// this was the last popup
+	popupCloseDownMode = TRUE;		// control mouse events
+	delete popupWidgets;
+	popupWidgets = 0;
+	if ( popupGrabOk ) {	// grabbing not disabled
+	    qt_fbdpy->grabMouse( popup, FALSE );
+	    qt_fbdpy->grabKeyboard( popup, FALSE );
+	    popupGrabOk = FALSE;
+	}
+
+	active_window = activeBeforePopup ? (QWidget*)(*activeBeforePopup) : 0;
+	// restore the former active window immediately, although
+	// we'll get a focusIn later
+	if ( active_window ) {
+	    QFocusEvent::setReason( QFocusEvent::Popup );
+	    if ( active_window->focusWidget() )
+		active_window->focusWidget()->setFocus();
+	    else
+		active_window->setFocus();
+	    QFocusEvent::resetReason();
+	}
+    } else {
+	// popups are not focus-handled by the window system (the
+	// first popup grabbed the keyboard), so we have to do that
+	// manually: A popup was closed, so the previous popup gets
+	// the focus.
+	QFocusEvent::setReason( QFocusEvent::Popup );
+	active_window = popupWidgets->getLast();
+	if (active_window->focusWidget())
+	    active_window->focusWidget()->setFocus();
+	else
+	    active_window->setFocus();
+	QFocusEvent::resetReason();
+    }
+}
+
+/*****************************************************************************
+  Mouse, keyboard and expose translation
+ *****************************************************************************/
+
+static const int AnyButton = (Qt::LeftButton | Qt::MidButton | Qt::RightButton );
+
+bool QETWidgetWl::translateMouseEvent( const QWSMouseEvent *event, int oldstate )
+{
+    QPoint pos;
+    QPoint globalPos;
+    int	   button = 0;
+
+    const QWSMouseEvent::SimpleData &mouse = event->simpleData;
+    pos = mapFromGlobal(QPoint( mouse.x_root, mouse.y_root ));
+    if ( qt_last_x ) {
+	*qt_last_x=mouse.x_root;
+	*qt_last_y=mouse.y_root;
+    }
+    globalPos.rx() = mouse.x_root;
+    globalPos.ry() = mouse.y_root;
+
+    QEvent::Type type = QEvent::None;
+
+    if ( mouse.state == oldstate ) {
+	// mouse move
+	type = QEvent::MouseMove;
+    } else if ( (mouse.state&AnyButton) != (oldstate&AnyButton) ) {
+	int old_state = oldstate;
+	for ( button = LeftButton; !type && button <= MidButton; button<<=1 ) {
+	    if ( (mouse.state&button) != (old_state&button) ) {
+		// button press or release
+		if ( mouse.state&button ) { //button press
+		    wl_button_down = QApplication::findChildWidget_wl( this, pos );	//magic for masked widgets
+		    if ( !wl_button_down || !wl_button_down->testWFlags(WMouseNoMask) )
+			wl_button_down = this;
+		    if ( mouseButtonPressed == button &&
+			 (long)mouse.time -(long)mouseButtonPressTime
+			       < QApplication::doubleClickInterval() &&
+			 QABS(mouse.x_root - mouseXPos) < 5 &&
+			 QABS(mouse.y_root - mouseYPos) < 5 ) {
+			type = QEvent::MouseButtonDblClick;
+			mouseButtonPressTime -= 2000;	// no double-click next time
+		    } else {
+			type = QEvent::MouseButtonPress;
+			mouseButtonPressTime = mouse.time;
+		    }
+		    mouseButtonPressed = button;	// save event params for
+		    mouseXPos = globalPos.x();		// future double click tests
+		    mouseYPos = globalPos.y();
+		} else {				// mouse button released
+		    type = QEvent::MouseButtonRelease;
+		}
+		old_state ^= button;
+	    }
+	}
+	button >>= 1;
+    }
+
+    if ( type == 0 ) {				// event consumed
+	return FALSE; //EXIT in the normal case
+    }
+
+    if ( qApp->inPopupMode() ) {			// in popup mode
+	QWidget *popup = qApp->activePopupWidget();
+	// in X11, this would be the window we are over.
+	// in QWS this is the top level popup.  to allow mouse
+	// events to other widgets, need to go through qApp->popupWidgets.
+	QWidgetListIt it(*(qApp->popupWidgets));
+	QSize s( qt_screen->width(), qt_screen->height() );
+	QPoint dp = qt_screen->mapToDevice( globalPos, s );
+	for (; it.current(); ++it) {
+	    QWidget *w = it.current();
+	    if ( w->testWFlags(WType_Popup) && w->wl()->alloc_region.contains(dp) ) {
+		popup = w;
+		break;
+	    }
+	}
+	pos = popup->mapFromGlobal( globalPos );
+	bool releaseAfter = FALSE;
+	QWidget *popupChild  = QApplication::findChildWidget_wl( popup, pos );
+	QWidget *popupTarget = popupChild ? popupChild : popup;
+
+	if (popup != popupOfPopupButtonFocus){
+	    popupButtonFocus = 0;
+	    popupOfPopupButtonFocus = 0;
+	}
+
+	if ( !popupTarget->isEnabled() ) {
+	    return FALSE; //EXIT special case
+	}
+
+	switch ( type ) {
+	    case QEvent::MouseButtonPress:
+	    case QEvent::MouseButtonDblClick:
+		popupButtonFocus = popupChild;
+		popupOfPopupButtonFocus = popup;
+		break;
+	    case QEvent::MouseButtonRelease:
+		releaseAfter = TRUE;
+		break;
+	    default:
+		break;				// nothing for mouse move
+	}
+
+	int oldOpenPopupCount = openPopupCount;
+
+	if ( popupButtonFocus ) {
+	    QMouseEvent e( type, popupButtonFocus->mapFromGlobal(globalPos),
+			   globalPos, button, oldstate );
+	    QApplication::sendSpontaneousEvent( popupButtonFocus, & e );
+	    if ( releaseAfter ) {
+		popupButtonFocus = 0;
+		popupOfPopupButtonFocus = 0;
+	    }
+	} else if ( popupChild ) {
+	    QMouseEvent e( type, popupChild->mapFromGlobal(globalPos),
+			   globalPos, button, oldstate );
+	    QApplication::sendSpontaneousEvent( popupChild, & e );
+	} else {
+	    QMouseEvent e( type, pos, globalPos, button, oldstate );
+	    QApplication::sendSpontaneousEvent( popup, & e );
+	}
+	if ( type == QEvent::MouseButtonPress && button == RightButton && ( openPopupCount == oldOpenPopupCount ) ) {
+	    QWidget *popupEvent = popup;
+	    if(popupButtonFocus)
+		popupEvent = popupButtonFocus;
+	    else if(popupChild)
+		popupEvent = popupChild;
+	    QContextMenuEvent e( QContextMenuEvent::Mouse, pos, globalPos, oldstate );
+	    QApplication::sendSpontaneousEvent( popupEvent, &e );
+	}
+
+	if ( releaseAfter )
+	    wl_button_down = 0;
+
+    } else { //qApp not in popup mode
+	QWidget *widget = this;
+	QWidget *w = QWidget::mouseGrabber();
+	if ( !w && wl_button_down )
+	    w = wl_button_down;
+	if ( w && w != this ) {
+	    widget = w;
+	    pos = mapToGlobal( pos );
+	    pos = w->mapFromGlobal( pos );
+	}
+
+	if ( popupCloseDownMode ) {
+	    popupCloseDownMode = FALSE;
+	    if ( testWFlags(WType_Popup) )	// ignore replayed event
+		return TRUE; //EXIT
+	}
+
+	if ( type == QEvent::MouseButtonRelease &&
+	     (mouse.state & (~button) & ( LeftButton |
+				    MidButton |
+				    RightButton)) == 0 ) {
+	    wl_button_down = 0;
+	}
+
+	int oldOpenPopupCount = openPopupCount;
+
+	QMouseEvent e( type, pos, globalPos, button, oldstate );
+	if ( widget != (*mouseInWidget) ) {
+	    if ( *mouseInWidget ) {
+		QEvent leave( QEvent::Leave );
+		QApplication::sendSpontaneousEvent( *mouseInWidget, &leave );
+	    }
+	    QEvent enter( QEvent::Enter );
+	    QApplication::sendSpontaneousEvent( widget, &enter );
+	    (*mouseInWidget) = widget;
+	}
+	QApplication::sendSpontaneousEvent( widget, &e );
+	if ( type == QEvent::MouseButtonPress && button == RightButton && ( openPopupCount == oldOpenPopupCount ) ) {
+	    QContextMenuEvent e( QContextMenuEvent::Mouse, pos, globalPos, oldstate );
+	    QApplication::sendSpontaneousEvent( widget, &e );
+	}
+    }
+    return TRUE;
+}
+
+
+bool QETWidgetWl::translateKeyEvent( const QWSKeyEvent *event, bool grab )
+{
+    int	   code = -1;
+    int	   state = event->simpleData.modifiers;
+
+    if ( !isEnabled() )
+	return TRUE;
+
+    QEvent::Type type = event->simpleData.is_press ?
+	QEvent::KeyPress : QEvent::KeyRelease;
+    bool    autor = event->simpleData.is_auto_repeat;
+    QString text;
+    char   ascii = 0;
+    if ( event->simpleData.unicode ) {
+	QChar ch(event->simpleData.unicode );
+	if ( ch.unicode() != 0xffff )
+	    text += ch;
+	ascii = ch.latin1();
+    }
+    code = event->simpleData.keycode;
+
+    Q_UNUSED( grab );
+#ifndef QT_NO_ACCEL
+    if ( type == QEvent::KeyPress && !grab ) {
+	// send accel events if the keyboard is not grabbed
+	QKeyEvent a( type, code, ascii, state, text, autor, int(text.length()) );
+	if ( qt_tryAccelEvent( this, &a ) )
+	    return TRUE;
+    }
+#endif
+
+    QKeyEvent e( type, code, ascii, state, text, autor, int(text.length()) );
+    return QApplication::sendSpontaneousEvent( this, &e );
+}
+
+void QETWidgetWl::repaintHierarchy(QRegion r, bool post)
+{
+    r &= geometry();
+    if (r.isEmpty())
+	return;
+    r.translate(-crect.x(),-crect.y());
+
+    if ( post ) {
+	QApplication::postEvent(this,new QPaintEvent(r,
+		    !testWFlags(QWidget::WRepaintNoErase) ) );
+    } else {
+	erase(r);
+
+	QPaintEvent e( r );
+	setWState( WState_InPaintEvent );
+	qt_set_paintevent_clipping( this, r);
+	QApplication::sendEvent( this, &e );
+	qt_clear_paintevent_clipping();
+	clearWState( WState_InPaintEvent );
+    }
+
+    if ( children() ) {
+	QObjectListIt it(*children());
+	QObject *obj;
+	while ( (obj=it.current()) ) {
+	    ++it;
+	    if ( obj->isWidgetType() ) {
+		QETWidgetWl* w = (QETWidgetWl*)obj;
+		if ( w->isVisible() )
+		    w->repaintHierarchy(r, post);
+	    }
+	}
+    }
+}
+
+// TODO (runtime-platform step 6): the frame (QWSManager)
+void QETWidgetWl::repaintDecoration(QRegion, bool)
+{
+}
+
+bool QETWidgetWl::translateRegionModifiedEvent( const QWSRegionModifiedEvent *event )
+{
+    QWSRegionManager *rgnMan = qt_fbdpy->regionManager();
+    QWidgetWlData *wd = wl();
+
+    if ( wd->alloc_region_index < 0 ) {
+	wd->alloc_region_index = rgnMan->find( winId() );
+
+	if ( wd->alloc_region_index < 0 ) {
+	    return FALSE;
+	}
+    }
+
+    QWSDisplay::grab();
+    int revision = *rgnMan->revision( wd->alloc_region_index );
+    if ( revision != wd->alloc_region_revision ) {
+	wd->alloc_region_revision = revision;
+	QRegion newRegion = rgnMan->region( wd->alloc_region_index );
+	QWSDisplay::ungrab();
+	wd->alloc_region = newRegion;
+
+	// set children's allocated region dirty
+	const QObjectList *c = children();
+	if ( c ) {
+	    QObjectListIt it(*c);
+	    QObject* ch;
+	    while ((ch=it.current())) {
+		++it;
+		if ( ch->isWidgetType() ) {
+		    ((QWidget *)ch)->wl()->alloc_region_dirty = TRUE;
+		}
+	    }
+	}
+
+	wd->paintable_region_dirty = TRUE;
+    } else {
+	QWSDisplay::ungrab();
+    }
+
+    if ( event->simpleData.nrectangles )
+    {
+	QRegion exposed;
+	exposed.setRects( event->rectangles, event->simpleData.nrectangles );
+	QSize s( qt_screen->deviceWidth(), qt_screen->deviceHeight() );
+	exposed = qt_screen->mapFromDevice( exposed, s );
+	qwsUpdateActivePainters();
+	repaintDecoration( exposed, FALSE );
+	repaintHierarchy( exposed, FALSE );
+    }
+    return TRUE;
+}
+
+
+/*****************************************************************************
+  The clipboard hooks of the server; TODO (runtime-platform step 6): port
+  qclipboard_qws.cpp of the prototype
  *****************************************************************************/
 
 class QMimeSource;
-
-void qt_wl_pointer_left()
-{
-}
-
-bool qt_wl_wheel( QWidget *, const QPoint &, int, int, int )
-{
-    return FALSE;
-}
 
 QMimeSource *qt_clipboard_source( int )
 {
@@ -822,8 +1732,8 @@ int qt_wl_process_events( int flags )
     int n = 0;
     while ( qt_fbdpy && qt_fbdpy->eventPending() ) {
 	QWSEvent *event = qt_fbdpy->getEvent();
-	// TODO (runtime-platform step 6): QApplication::qwsProcessEvent of
-	// the prototype (the QETWidget event translation)
+	if ( qApp )
+	    qApp->processEvent_wl( event );
 	delete event;
 	n++;
     }

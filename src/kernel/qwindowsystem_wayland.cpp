@@ -150,6 +150,7 @@ struct QWlDisplay {
     uint ptr_serial, input_serial, enter_serial;
     uint grab_serial;           // last button or key press
     uint shape;                 // current cursor shape (0: hidden)
+    int custom;                 // or the id of a bitmap cursor (0: none)
     wl_cursor_theme *ctheme;    // without cursor-shape-v1: the cursor theme
     wl_surface *csurface;
     xkb_context *xkb;
@@ -228,7 +229,7 @@ static void destroy_buffer( QWlBuffer &b )
     memset( &b, 0, sizeof(b) );
 }
 
-static bool create_buffer( QWlBuffer &b, int w, int h )
+static bool create_buffer( QWlBuffer &b, int w, int h, uint format = WL_SHM_FORMAT_XRGB8888 )
 {
     int stride = w * 4;
     int size = stride * h;
@@ -243,7 +244,7 @@ static bool create_buffer( QWlBuffer &b, int w, int h )
 	return FALSE;
     }
     wl_shm_pool *pool = wl_shm_create_pool( wl->shm, fd, size );
-    b.buffer = wl_shm_pool_create_buffer( pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888 );
+    b.buffer = wl_shm_pool_create_buffer( pool, 0, w, h, stride, format );
     wl_shm_pool_destroy( pool );
     close( fd );
     b.data = (uchar*)data;
@@ -610,12 +611,13 @@ static void unmap_window( QWlWindow *win )
 
 static void send_region( int id, const QRegion &exposed )
 {
+    // the array outlives the event: QRegion::rects() of X11 is a copy
+    QMemArray<QRect> rects = exposed.rects();
     QWSRegionModifiedEvent event;
     event.simpleData.window = id;
-    event.simpleData.nrectangles = exposed.rects().count();
+    event.simpleData.nrectangles = rects.count();
     event.simpleData.is_ack = TRUE;
-    event.setData( (char *)exposed.rects().data(),
-		   exposed.rects().count() * sizeof(QRect), FALSE );
+    event.setData( (char *)rects.data(), rects.count() * sizeof(QRect), FALSE );
     qt_client_enqueue( &event );
 }
 
@@ -871,6 +873,16 @@ void qt_wl_flush()
     wl_display_flush( wl->display );
 }
 
+// QApplication::syncX() on Wayland: what was painted goes out and the
+// compositor has seen it (a roundtrip)
+void qt_wl_sync()
+{
+    if ( !wl )
+	return;
+    qt_wl_flush();
+    wl_display_roundtrip( wl->display );
+}
+
 /*****************************************************************************
   Frame actions (QWSManager)
  *****************************************************************************/
@@ -994,9 +1006,54 @@ static const char * const *cursor_names( uint shape )
     }
 }
 
+// Bitmap cursors (QCursor( bitmap, mask )): ARGB images the client
+// defined (QWSDisplay::defineCursor), by id
+struct QWlCursorImage {
+    QWlBuffer buf;
+    int hx, hy;
+    ~QWlCursorImage() { destroy_buffer( buf ); }
+};
+static QIntDict<QWlCursorImage> *cursor_images = 0;
+
+static void define_cursor( int id, int w, int h, int hx, int hy, const uchar *argb, int len )
+{
+    if ( w <= 0 || h <= 0 || len < w * h * 4 || !wl->shm )
+	return;
+    if ( !cursor_images ) {
+	cursor_images = new QIntDict<QWlCursorImage>;
+	cursor_images->setAutoDelete( TRUE );
+    }
+    QWlCursorImage *img = new QWlCursorImage;
+    memset( &img->buf, 0, sizeof(img->buf) );
+    if ( !create_buffer( img->buf, w, h, WL_SHM_FORMAT_ARGB8888 ) ) {
+	delete img;
+	return;
+    }
+    memcpy( img->buf.data, argb, w * h * 4 );
+    img->hx = hx;
+    img->hy = hy;
+    cursor_images->replace( id, img );
+}
+
+static void set_custom( int id )
+{
+    QWlCursorImage *img = cursor_images ? cursor_images->find( id ) : 0;
+    wl->custom = img ? id : 0;
+    if ( !img || !wl->pointer || !wl->enter_serial )
+	return;
+    if ( !wl->csurface )
+	wl->csurface = wl_compositor_create_surface( wl->compositor );
+    wl_pointer_set_cursor( wl->pointer, wl->enter_serial, wl->csurface, img->hx, img->hy );
+    wl_surface_set_buffer_scale( wl->csurface, 1 );
+    wl_surface_attach( wl->csurface, img->buf.buffer, 0, 0 );
+    wl_surface_damage_buffer( wl->csurface, 0, 0, img->buf.w, img->buf.h );
+    wl_surface_commit( wl->csurface );
+}
+
 static void set_shape( uint shape )
 {
     wl->shape = shape;
+    wl->custom = 0;
     if ( !wl->pointer || !wl->enter_serial )
 	return;
     if ( !shape ) {
@@ -1065,7 +1122,10 @@ static void pointer_enter( void *, wl_pointer *, uint32_t serial, wl_surface *s,
     wl->px = wl_fixed_to_double( x );
     wl->py = wl_fixed_to_double( y );
     WLDBG( "enter %d at %.1f,%.1f", wl->ptrwin ? wl->ptrwin->id : 0, wl->px, wl->py );
-    set_shape( wl->shape );
+    if ( wl->custom )
+	set_custom( wl->custom );
+    else
+	set_shape( wl->shape );
     send_mouse( wl->ptrwin );
 }
 static void pointer_motion( void *, wl_pointer *, uint32_t, wl_fixed_t x, wl_fixed_t y )
@@ -2000,6 +2060,7 @@ void QWSServer::startup( int )
     wl->ptrwin = wl->keywin = wl->grabwin = wl->pending_out = 0; wl->px = wl->py = 0; wl->buttons = wl->mods = 0;
     wl->ptr_serial = wl->input_serial = wl->enter_serial = wl->grab_serial = 0;
     wl->shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT; wl->ctheme = 0; wl->csurface = 0;
+    wl->custom = 0;
     wl->ddm = 0; wl->ddev = 0; memset( wl->swallowed, 0, sizeof(wl->swallowed) );
     wl->xkb = xkb_context_new( XKB_CONTEXT_NO_FLAGS );
     wl->keymap = 0; wl->xkbstate = 0; wl->ctable = 0; wl->cstate = 0; wl->repeat_rate = 25; wl->repeat_delay = 600;
@@ -2095,7 +2156,17 @@ void QWSServer::processEventQueue()
 	}
 	case QWSCommand::SelectCursor: {
 	    QWSSelectCursorCommand *c = (QWSSelectCursorCommand*)cmd;
-	    set_shape( shape_for( c->simpleData.id ) );
+	    if ( c->simpleData.id > Qt::LastCursor && cursor_images &&
+		 cursor_images->find( c->simpleData.id ) )
+		set_custom( c->simpleData.id );
+	    else
+		set_shape( shape_for( c->simpleData.id ) );
+	    break;
+	}
+	case QWSCommand::DefineCursor: {
+	    QWSDefineCursorCommand *c = (QWSDefineCursorCommand*)cmd;
+	    define_cursor( c->simpleData.id, c->simpleData.width, c->simpleData.height,
+			   c->simpleData.hotX, c->simpleData.hotY, c->data, c->rawLen );
 	    break;
 	}
 	default:

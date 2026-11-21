@@ -2370,6 +2370,8 @@ void qt_init_internal( int *argcptr, char **argv,
     // run-time search for default style
 void QApplication::x11_initialize_style()
 {
+    // Wayland: no window manager properties to look at
+    QT_WL_DISPATCH( return );
     Atom type;
     int format;
     unsigned long length, after;
@@ -2750,11 +2752,13 @@ void QApplication::setMainWidget( QWidget *mainWidget )
 		  mainWidget->className(), mainWidget->name() );
 #endif
     main_widget = mainWidget;
-    if ( main_widget ) {			// give WM command line
+    if ( main_widget && !QT_WL_LIKELY_X11( qt_wayland ) ) { // give WM command line
 	XSetWMProperties( main_widget->x11Display(), main_widget->winId(),
 			  0, 0, app_argv, app_argc, 0, 0, 0 );
 	if ( mwTitle )
 	    XStoreName( main_widget->x11Display(), main_widget->winId(), (char*)mwTitle );
+    }
+    if ( main_widget ) {
 	if ( mwGeometry ) {			// parse geometry
 	    int x, y;
 	    int w, h;
@@ -2853,6 +2857,7 @@ void QApplication::setOverrideCursor( const QCursor &cursor, bool replace )
     if ( replace )
 	cursorStack->removeLast();
     cursorStack->append( app_cursor );
+    QT_WL_DISPATCH( qt_wl_override_cursor_changed(); return );
 
     QWidgetIntDictIt it( *((QWidgetIntDict*)QWidget::mapper) );
     QWidget *w;
@@ -2881,6 +2886,15 @@ void QApplication::restoreOverrideCursor()
 	return;
     cursorStack->removeLast();
     app_cursor = cursorStack->last();
+    if ( QT_WL_LIKELY_X11( qt_wayland ) ) {
+	if ( !app_cursor ) {
+	    delete cursorStack;
+	    cursorStack = 0;
+	}
+	if ( !closingDown() )
+	    qt_wl_override_cursor_changed();
+	return;
+    }
     if ( QWidget::mapper != 0 && !closingDown() ) {
 	QWidgetIntDictIt it( *((QWidgetIntDict*)QWidget::mapper) );
 	QWidget *w;
@@ -3013,6 +3027,7 @@ Window qt_x11_findClientWindow( Window win, Atom property, bool leaf )
 
 QWidget *QApplication::widgetAt( int x, int y, bool child )
 {
+    QT_WL_DISPATCH( return widgetAt_wl( x, y, child ) );
     int screen = QCursor::x11Screen();
     int lx, ly;
 
@@ -3091,6 +3106,7 @@ QWidget *QApplication::widgetAt( int x, int y, bool child )
 
 void QApplication::flushX()
 {
+    QT_WL_DISPATCH( qt_wl_flush(); return );
     if ( appDpy )
 	XFlush( appDpy );
 }
@@ -3121,6 +3137,7 @@ void QApplication::flush()
 
 void QApplication::syncX()
 {
+    QT_WL_DISPATCH( qt_wl_sync(); return );
     if ( appDpy )
 	XSync( appDpy, False );			// don't discard events
 }
@@ -3997,6 +4014,7 @@ bool qt_try_modal( QWidget *widget, XEvent *event )
 static int openPopupCount = 0;
 void QApplication::openPopup( QWidget *popup )
 {
+    QT_WL_DISPATCH( return openPopup_wl( popup ) );
     openPopupCount++;
     if ( !popupWidgets ) {			// create list
 	popupWidgets = new QWidgetList;
@@ -4037,6 +4055,7 @@ void QApplication::openPopup( QWidget *popup )
 
 void QApplication::closePopup( QWidget *popup )
 {
+    QT_WL_DISPATCH( return closePopup_wl( popup ) );
     if ( !popupWidgets )
 	return;
     popupWidgets->removeRef( popup );

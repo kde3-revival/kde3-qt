@@ -192,6 +192,7 @@ void qt_XDestroyWindow( const QWidget *destroyer,
 
 Q_EXPORT void qt_x11_enforce_cursor( QWidget * w )
 {
+    QT_WL_DISPATCH( qt_wl_enforce_cursor( w ); return );
     if ( w->testWState( Qt::WState_OwnCursor ) ) {
 	QCursor * oc = QApplication::overrideCursor();
 	if ( oc ) {
@@ -210,6 +211,7 @@ Q_EXPORT void qt_x11_enforce_cursor( QWidget * w )
 
 Q_EXPORT void qt_wait_for_window_manager( QWidget* w )
 {
+    QT_WL_DISPATCH( qt_wl_sync(); return );
     QApplication::flushX();
     XEvent ev;
     QTime t;

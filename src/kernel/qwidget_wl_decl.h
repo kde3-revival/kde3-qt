@@ -97,3 +97,4 @@ private:
     void updateFrameStrut_wl() const;
     void setMouseTracking_wl( bool enable );
     friend class QWSManager;
+    friend class QETWidgetWl;		// qapplication_wl.cpp: the event translation

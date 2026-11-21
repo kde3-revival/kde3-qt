@@ -109,8 +109,8 @@ $(TEST): $(SRCROOT)/wayland/test/wltest.cpp $(BUILD)/moc/moc_wltest.cpp $(LIB)
 test: $(TEST)
 
 # Runtime-platform tests without moc: rtinit (start-up), rtbench (X11 speed),
-# rtpixmap and rtpaint (PNGs, X11 vs Wayland)
-RTTESTS := $(BUILD)/bin/rtinit $(BUILD)/bin/rtbench $(BUILD)/bin/rtpixmap $(BUILD)/bin/rtpaint
+# rtpixmap and rtpaint (PNGs, X11 vs Wayland), rtwidget (rt-widget.py)
+RTTESTS := $(BUILD)/bin/rtinit $(BUILD)/bin/rtbench $(BUILD)/bin/rtpixmap $(BUILD)/bin/rtpaint $(BUILD)/bin/rtwidget
 $(BUILD)/bin/rt%: $(SRCROOT)/wayland/test/rt%.cpp $(LIB)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -o $@ $< -L$(BUILD)/lib -lkde3-qt -Wl,-rpath,'$$ORIGIN/../lib' -Wl,--no-undefined

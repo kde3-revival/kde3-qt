@@ -51,4 +51,20 @@ void qt_wl_bitBlt( QPaintDevice *dst, int dx, int dy, const QPaintDevice *src,
 // areas), new[]-allocated; replaces the arrays it is given
 void qt_wl_screens( int *count, QRect **rects, QRect **workareas );
 
+class QWidget;
+class QPoint;
+class QBitmap;
+// Wayland (qapplication_wl.cpp): commit what was painted, flush the
+// requests; qt_wl_sync() also waits for the compositor (a roundtrip)
+void qt_wl_flush();
+void qt_wl_sync();
+// Wayland cursors (qapplication_wl.cpp): the override cursor stack has
+// changed; a widget's cursor has changed; the pointer position; the id
+// of a cursor for the server (the shape, or a defined bitmap cursor)
+void qt_wl_override_cursor_changed();
+void qt_wl_enforce_cursor( QWidget *w );
+QPoint qt_wl_cursor_pos();
+unsigned long qt_wl_cursor_id( int shape, const QBitmap *bm, const QBitmap *mask,
+			       int hotX, int hotY );
+
 #endif

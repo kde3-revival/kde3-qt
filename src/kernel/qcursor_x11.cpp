@@ -45,6 +45,7 @@
 #include "qdatastream.h"
 #include "qnamespace.h"
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 #include <X11/cursorfont.h>
 
 #ifndef QT_NO_XCURSOR
@@ -411,6 +412,7 @@ Qt::HANDLE QCursor::handle() const
 */
 QPoint QCursor::pos()
 {
+    QT_WL_DISPATCH( return qt_wl_cursor_pos() );
     Window root;
     Window child;
     int root_x, root_y, win_x, win_y;
@@ -429,6 +431,7 @@ QPoint QCursor::pos()
 */
 int QCursor::x11Screen()
 {
+    QT_WL_DISPATCH( return 0 );
     Window root;
     Window child;
     int root_x, root_y, win_x, win_y;
@@ -454,6 +457,8 @@ int QCursor::x11Screen()
 
 void QCursor::setPos( int x, int y )
 {
+    // Wayland: clients cannot move the pointer
+    QT_WL_DISPATCH( return );
     QPoint current, target(x, y);
 
     // this is copied from pos(), since we need the screen number for the correct
@@ -505,6 +510,9 @@ void QCursor::update() const
     QCursorData *d = data;		// cheat const!
     if ( d->hcurs )				// already loaded
 	return;
+    // Wayland: hcurs is the id of the cursor for the server (the shape;
+    // 0 for the arrow, so the arrow asks again, which costs nothing)
+    QT_WL_DISPATCH( d->hcurs = qt_wl_cursor_id( d->cshape, d->bm, d->bmm, d->hx, d->hy ); return );
 
     Display *dpy = QPaintDevice::x11AppDisplay();
     Window rootwin = QPaintDevice::x11AppRootWindow();

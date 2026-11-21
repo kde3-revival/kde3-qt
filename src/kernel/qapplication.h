@@ -57,6 +57,9 @@ class QEventLoop;
 #if defined(Q_WS_QWS)
 class QWSDecoration;
 #endif
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+class QWSEvent;
+#endif
 
 #ifdef QT_THREAD_SUPPORT
 class QMutex;
@@ -413,6 +416,10 @@ private:
 #endif
 #if defined(Q_WS_QWS)
     friend class QInputContext;
+#endif
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+    // Qt itself: the Wayland back end (non-virtual, no data)
+#include "qapplication_wl_decl.h"
 #endif
 private: // Disabled copy constructor and operator=
 #if defined(Q_DISABLE_COPY)

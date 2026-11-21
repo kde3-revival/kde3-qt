@@ -2421,7 +2421,11 @@ extern void qt_cleanup_wl();
 
 void qt_init( int *argcptr, char **argv, QApplication::Type )
 {
-    qt_choose_platform();
+    // a non-GUI application (QApplication::Tty) uses no window system: it
+    // stays on the X11 code, which opens no display then (dcopserver,
+    // klauncher, kbuildsycoca with QT3_PLATFORM=wayland in the environment)
+    if ( qt_is_gui_used )
+	qt_choose_platform();
     if ( QT_WL_LIKELY_X11( qt_wayland ) ) {
 	setlocale( LC_ALL, "" );
 	setlocale( LC_NUMERIC, "C" );

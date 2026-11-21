@@ -7,7 +7,8 @@
 // advances of an integer mode font) must be HarfBuzz's for the whole item
 // (the string as context, the features of the font: HarfBuzz's defaults,
 // no kerning and ligatures for fixed pitch fonts). Prints the items that
-// differ, per script how many items are fractional, and PASS/FAIL.
+// differ, per script how many items are fractional, and PASS/FAIL. The
+// exact pen position is snapped to the integer one at spaces, as Qt does.
 #include <qapplication.h>
 #include <qfont.h>
 #include <private/qfontdata_p.h>
@@ -94,6 +95,22 @@ int main( int argc, char **argv )
 		    hb_glyph_position_t *pos = hb_buffer_get_glyph_positions( buf, &n );
 		    ++items;
 		    fractional += si.fixedPositions;
+		    // Qt snaps the exact pen position to the integer one at
+		    // spaces (qt_hb_advance()): the same on HarfBuzz's advances
+		    if ( si.fixedPositions ) {
+			int pen = 0, ipen = 0, prevSpace = -1;
+			for ( unsigned v = 0; v < n; ++v ) {
+			    const unsigned k = rtl ? n - 1 - v : v;
+			    const bool sp = str[(int)info[k].cluster].unicode() == 0x20;
+			    if ( prevSpace >= 0 && ( sp || prevSpace ) ) {
+				pos[rtl ? k + 1 : k - 1].x_advance += ipen * 64 - pen;
+				pen = ipen * 64;
+			    }
+			    prevSpace = sp;
+			    pen += pos[k].x_advance;
+			    ipen = ( pen + 32 ) >> 6;
+			}
+		    }
 		    bool eq = (int)n == si.num_glyphs;
 		    for ( unsigned k = 0; eq && k < n; ++k ) {
 			int adv = pos[k].x_advance, xo = pos[k].x_offset, yo = -pos[k].y_offset;

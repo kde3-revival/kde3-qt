@@ -1241,13 +1241,13 @@ void QPainter::drawGlyphsFT_wl( QFontEngineFT *fe, int x, int y, const QTextEngi
 	int yp = y;
 	int fx = 0, fy = 0;
 	if ( fixed ) {
-	    const int gx = ( x << 6 ) + pen + fixed[i].x;
-	    const int gy = ( y << 6 ) + fixed[i].y;
+	    const int gx = x * 64 + pen + fixed[i].x;
+	    const int gy = y * 64 + fixed[i].y;
 	    pen += fixed[i].advance;
 	    if ( si->hasPositioning && glyphAttributes[i].zeroWidth )
 		continue;
-	    fx = ( ( gx + 8 ) >> 4 ) << 4;
-	    fy = ( ( gy + 32 ) >> 6 ) << 6;
+	    fx = ( ( gx + 8 ) >> 4 ) * 16;
+	    fy = ( ( gy + 32 ) >> 6 ) * 64;
 	    xp = fx >> 6;
 	    yp = fy >> 6;
 	} else {
@@ -1260,8 +1260,8 @@ void QPainter::drawGlyphsFT_wl( QFontEngineFT *fe, int x, int y, const QTextEngi
 	    }
 	    if ( transform )
 		map( xp, yp, &xp, &yp );
-	    fx = xp << 6;
-	    fy = yp << 6;
+	    fx = xp * 64;
+	    fy = yp * 64;
 	}
 	// as the short coordinates of XftGlyphSpec
 	if ( xp >= SHRT_MAX || xp <= SHRT_MIN || yp >= SHRT_MAX || yp <= SHRT_MIN )

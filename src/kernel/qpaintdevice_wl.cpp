@@ -54,12 +54,6 @@ QGfx *qt_wl_graphics_context( const QPaintDevice *pd )
     }
 }
 
-// The painters on widgets get a new QGfx when the regions change.
-// TODO (runtime-platform step 4: QPainter through WlDev)
-void qwsUpdateActivePainters()
-{
-}
-
 /*!
     \internal
     bitBlt() on Wayland (QGfxRaster blits between the devices' memory)

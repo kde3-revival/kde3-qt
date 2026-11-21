@@ -49,6 +49,7 @@
 #include "qpaintdevicemetrics.h"
 
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 #include "qtextlayout_p.h"
 #include "qfontdata_p.h"
@@ -75,6 +76,17 @@ void qt_clear_paintevent_clipping()
     delete paintEventClipRegion;
     paintEventClipRegion = 0;
     paintEventDevice = 0;
+}
+
+// Wayland (qpainter_wl.cpp): the paint event clipping
+QPaintDevice *qt_wl_paintevent_device()
+{
+    return paintEventDevice;
+}
+
+const QRegion *qt_wl_paintevent_region()
+{
+    return paintEventClipRegion;
 }
 
 class QWFlagWidget : public QWidget
@@ -593,7 +605,7 @@ void QPainter::cleanup()
 
 void QPainter::destroy()
 {
-
+    QT_WL_DISPATCH( destroy_wl() );
 }
 
 void QPainter::init()
@@ -677,7 +689,11 @@ void QPainter::updatePen()
     if (!isActive())
         return;
 
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            updatePen_wl();
+            return;
+        }
         QPDevCmdParam param[1];
         param[0].pen = &cpen;
         if ( !pdev->cmd( QPaintDevice::PdcSetPen, this, param ) || !hd )
@@ -877,7 +893,11 @@ void QPainter::updateBrush()
 	dense6_pat, dense7_pat,
 	hor_pat, ver_pat, cross_pat, bdiag_pat, fdiag_pat, dcross_pat };
 
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            updateBrush_wl();
+            return;
+        }
         QPDevCmdParam param[1];
         param[0].brush = &cbrush;
         if ( !pdev->cmd( QPaintDevice::PdcSetBrush, this, param ) || !hd )
@@ -1011,6 +1031,7 @@ void QPainter::updateBrush()
 
 bool QPainter::begin( const QPaintDevice *pd, bool unclipped )
 {
+    QT_WL_DISPATCH( return begin_wl( pd, unclipped ) );
     if ( isActive() ) {                         // already active painting
 #if defined(QT_CHECK_STATE)
         qWarning( "QPainter::begin: Painter is already active."
@@ -1187,6 +1208,7 @@ bool QPainter::begin( const QPaintDevice *pd, bool unclipped )
 
 bool QPainter::end()                            // end painting
 {
+    QT_WL_DISPATCH( return end_wl() );
     if ( !isActive() ) {
 #if defined(QT_CHECK_STATE)
         qWarning( "QPainter::end: Missing begin() or begin() failed" );
@@ -1295,7 +1317,11 @@ void QPainter::setBackgroundColor( const QColor &c )
         return;
     }
     bg_col = c;
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            setBackgroundColor_wl( c );
+            return;
+        }
         QPDevCmdParam param[1];
         param[0].color = &bg_col;
         if ( !pdev->cmd( QPaintDevice::PdcSetBkColor, this, param ) || !hd )
@@ -1336,7 +1362,11 @@ void QPainter::setBackgroundMode( BGMode m )
         return;
     }
     bg_mode = m;
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            setBackgroundMode_wl( m );
+            return;
+        }
         QPDevCmdParam param[1];
         param[0].ival = m;
         if ( !pdev->cmd( QPaintDevice::PdcSetBkMode, this, param ) || !hd )
@@ -1390,7 +1420,11 @@ void QPainter::setRasterOp( RasterOp r )
         return;
     }
     rop = r;
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            setRasterOp_wl( r );
+            return;
+        }
         QPDevCmdParam param[1];
         param[0].ival = r;
         if ( !pdev->cmd( QPaintDevice::PdcSetROP, this, param ) || !hd )
@@ -1425,7 +1459,11 @@ void QPainter::setBrushOrigin( int x, int y )
         return;
     }
     bro = QPoint(x, y);
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            setBrushOrigin_wl( x, y );
+            return;
+        }
         QPDevCmdParam param[1];
         param[0].point = &bro;
         if ( !pdev->cmd( QPaintDevice::PdcSetBrushOrigin, this, param ) ||
@@ -1458,7 +1496,11 @@ void QPainter::setClipping( bool enable )
         return;
 
     setf( ClipOn, enable );
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+        if ( testf(WlDev) ) {
+            setClipping_wl( enable );
+            return;
+        }
 	if ( block_ext )
 	    return;
         QPDevCmdParam param[1];
@@ -1580,7 +1622,11 @@ void QPainter::drawPoint( int x, int y )
 {
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawPoint_wl( x, y );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             QPoint p( x, y );
@@ -1618,7 +1664,11 @@ void QPainter::drawPoints( const QPointArray& a, int index, int npoints )
     if ( !isActive() || npoints < 1 || index < 0 )
         return;
     QPointArray pa = a;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawPoints_wl( a, index, npoints );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             for (int i=0; i<npoints; i++) {
@@ -1653,7 +1703,11 @@ void QPainter::moveTo( int x, int y )
 {
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            moveTo_wl( x, y );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             QPoint p( x, y );
@@ -1680,7 +1734,11 @@ void QPainter::lineTo( int x, int y )
         return;
     int cx = curPt.x(), cy = curPt.y();
     curPt = QPoint( x, y );
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            lineTo_wl( cx, cy, x, y );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             QPoint p( x, y );
@@ -1707,7 +1765,11 @@ void QPainter::drawLine( int x1, int y1, int x2, int y2 )
     if ( !isActive() )
         return;
     curPt = QPoint( x2, y2 );
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawLine_wl( x1, y1, x2, y2 );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[2];
             QPoint p1(x1, y1), p2(x2, y2);
@@ -1736,7 +1798,11 @@ void QPainter::drawRect( int x, int y, int w, int h )
 {
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawRect_wl( x, y, w, h );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             QRect r( x, y, w, h );
@@ -1847,7 +1913,13 @@ void QPainter::drawWinFocusRect( int x, int y, int w, int h,
             setPen( black );
     }
 
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawWinFocusRect_wl( x, y, w, h );
+            setRasterOp( old_rop );
+            setPen( old_pen );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             QRect r( x, y, w, h );
@@ -1899,7 +1971,11 @@ void QPainter::drawRoundRect( int x, int y, int w, int h, int xRnd, int yRnd )
         xRnd = 99;
     if ( yRnd >= 100 )
         yRnd = 99;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawRoundRect_wl( x, y, w, h, xRnd, yRnd );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[3];
             QRect r( x, y, w, h );
@@ -2018,7 +2094,11 @@ void QPainter::drawEllipse( int x, int y, int w, int h )
 {
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawEllipse_wl( x, y, w, h );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             QRect r( x, y, w, h );
@@ -2080,7 +2160,11 @@ void QPainter::drawArc( int x, int y, int w, int h, int a, int alen )
 {
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawArc_wl( x, y, w, h, a, alen );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[3];
             QRect r( x, y, w, h );
@@ -2137,7 +2221,11 @@ void QPainter::drawPie( int x, int y, int w, int h, int a, int alen )
 
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawPie_wl( x, y, w, h, a, alen );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[3];
             QRect r( x, y, w, h );
@@ -2216,7 +2304,11 @@ void QPainter::drawChord( int x, int y, int w, int h, int a, int alen )
 {
     if ( !isActive() )
         return;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawChord_wl( x, y, w, h, a, alen );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[3];
             QRect r( x, y, w, h );
@@ -2297,7 +2389,11 @@ void QPainter::drawLineSegments( const QPointArray &a, int index, int nlines )
     if ( !isActive() || nlines < 1 || index < 0 )
         return;
     QPointArray pa = a;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawLineSegments_wl( a, index, nlines );
+            return;
+        }
         if ( testf(ExtDev) ) {
             if ( 2*nlines != (int)pa.size() ) {
                 pa = QPointArray( nlines*2 );
@@ -2348,7 +2444,11 @@ void QPainter::drawPolyline( const QPointArray &a, int index, int npoints )
     if ( !isActive() || npoints < 2 || index < 0 )
         return;
     QPointArray pa = a;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawPolyline_wl( a, index, npoints );
+            return;
+        }
         if ( testf(ExtDev) ) {
             if ( npoints != (int)pa.size() ) {
                 pa = QPointArray( npoints );
@@ -2415,7 +2515,11 @@ void QPainter::drawPolygon( const QPointArray &a, bool winding,
     if ( !isActive() || npoints < 2 || index < 0 )
         return;
     QPointArray pa = a;
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawPolygon_wl( a, winding, index, npoints );
+            return;
+        }
         if ( testf(ExtDev) ) {
             if ( npoints != (int)a.size() ) {
                 pa = QPointArray( npoints );
@@ -2512,7 +2616,11 @@ void QPainter::drawCubicBezier( const QPointArray &a, int index )
         for ( int i=0; i<4; i++ )
             pa.setPoint( i, a.point(index+i) );
     }
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawCubicBezier_wl( pa, 0 );
+            return;
+        }
         if ( testf(ExtDev) ) {
             QPDevCmdParam param[1];
             param[0].ptarr = (QPointArray*)&pa;
@@ -2587,7 +2695,11 @@ void QPainter::drawPixmap( int x, int y, const QPixmap &pixmap,
 
     QPixmap::x11SetDefaultScreen( pixmap.x11Screen() );
 
-    if ( testf(ExtDev|VxF|WxF) ) {
+    if ( testf(ExtDev|VxF|WxF|WlDev) ) {
+        if ( testf(WlDev) ) {
+            drawPixmap_wl( x, y, pixmap, sx, sy, sw, sh );
+            return;
+        }
         if ( testf(ExtDev) || txop == TxScale || txop == TxRotShear ) {
             if ( sx != 0 || sy != 0 ||
                  sw != pixmap.width() || sh != pixmap.height() ) {
@@ -2820,7 +2932,7 @@ void QPainter::drawTiledPixmap( int x, int y, int w, int h,
       - no mask
     */
     QBitmap *mask = (QBitmap *)pixmap.mask();
-    if ( !testf(ExtDev) && txop <= TxTranslate && pixmap.depth() > 1 &&
+    if ( !testf(ExtDev|WlDev) && txop <= TxTranslate && pixmap.depth() > 1 &&
          mask == 0 ) {
         if ( txop == TxTranslate )
             map( x, y, &x, &y );
@@ -2865,6 +2977,11 @@ void QPainter::drawTiledPixmap( int x, int y, int w, int h,
 	XSetTSOrigin( dpy, gc, 0, 0 );
 	XSetFillStyle( dpy, gc, FillSolid );
 	return;
+    }
+
+    if ( testf(WlDev) && !testf(ExtDev) && txop <= TxTranslate ) {
+        drawTiledPixmap_wl( x, y, w, h, pixmap, sx, sy );
+        return;
     }
 
 #if 0
@@ -2941,8 +3058,12 @@ static void ins_text_bitmap( const QString &key, QBitmap *bm )
 }
 #endif
 
+void qt_draw_transformed_rect_wl( QPainter *p, int x, int y, int w, int h, bool fill );
+void qt_draw_background_wl( QPainter *p, int x, int y, int w, int h );
+
 void qt_draw_transformed_rect( QPainter *p,  int x, int y, int w,  int h, bool fill )
 {
+    QT_WL_DISPATCH( qt_draw_transformed_rect_wl( p, x, y, w, h, fill ); return );
     XPoint points[5];
     int xp = x,  yp = y;
     p->map( xp, yp, &xp, &yp );
@@ -2970,6 +3091,7 @@ void qt_draw_transformed_rect( QPainter *p,  int x, int y, int w,  int h, bool f
 
 void qt_draw_background( QPainter *p, int x, int y, int w,  int h )
 {
+    QT_WL_DISPATCH( qt_draw_background_wl( p, x, y, w, h ); return );
     if (p->testf(QPainter::ExtDev)) {
 	if (p->pdev->devType() == QInternal::Printer)
 	    p->fillRect(x, y, w, h, p->bg_col);
@@ -3115,7 +3237,11 @@ void QPainter::drawText( int x, int y, const QString &str, int pos, int len, QPa
 */
 void QPainter::drawTextItem( int x,  int y, const QTextItem &ti, int textFlags )
 {
-    if ( testf(ExtDev) ) {
+    if ( testf(ExtDev|WlDev) ) {
+	if ( testf(WlDev) ) {
+	    drawTextItem_wl( x, y, ti, textFlags );
+	    return;
+	}
 	QPDevCmdParam param[2];
 	QPoint p(x, y);
 	param[0].point = &p;

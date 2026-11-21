@@ -101,6 +101,51 @@ extern unsigned int qt_int_sqrt( unsigned int n );
 
 #define MASK4BPP(x) (0xf0 >> (x))
 
+/*
+  The raster operations of X11 (GXcopy, GXor, ...): the new destination
+  from the source \a s and the destination \a d.  QGfxRaster had only Copy,
+  Xor and Not; at 32 and 1 bpp (the depths of the Wayland back end) every
+  other operation goes through these.
+*/
+static inline unsigned int qt_gfx_rop( unsigned int s, unsigned int d, int rop )
+{
+    switch ( rop ) {
+    case Qt::CopyROP:		return s;
+    case Qt::OrROP:		return s | d;
+    case Qt::XorROP:		return s ^ d;
+    case Qt::NotAndROP:		return ~s & d;
+    case Qt::NotCopyROP:	return ~s;
+    case Qt::NotOrROP:		return ~s | d;
+    case Qt::NotXorROP:		return ~s ^ d;
+    case Qt::AndROP:		return s & d;
+    case Qt::NotROP:		return ~d;
+    case Qt::ClearROP:		return 0;
+    case Qt::SetROP:		return ~0u;
+    case Qt::NopROP:		return d;
+    case Qt::AndNotROP:		return s & ~d;
+    case Qt::OrNotROP:		return s | ~d;
+    case Qt::NandROP:		return ~( s & d );
+    case Qt::NorROP:		return ~( s | d );
+    }
+    return s;
+}
+
+// 32 bpp: on the colour; the alpha byte of the destination stays
+static inline unsigned int qt_gfx_rop32( unsigned int s, unsigned int d, int rop )
+{
+    return ( qt_gfx_rop( s, d, rop ) & 0x00ffffff ) | ( d & 0xff000000 );
+}
+
+// 1 bpp: bit \a mask of the byte \a b
+static inline void qt_gfx_rop1( unsigned char *b, unsigned char mask, unsigned int s, int rop )
+{
+    unsigned int d = ( *b & mask ) ? 1 : 0;
+    if ( qt_gfx_rop( s ? 1 : 0, d, rop ) & 1 )
+	*b |= mask;
+    else
+	*b &= ~mask;
+}
+
 inline void gfxSetRgb24( unsigned char *d, unsigned int p )
 {
     *d = p & 0x0000ff;
@@ -972,32 +1017,52 @@ void QGfxRasterBase::sync()
 
 void QGfxRasterBase::setPen( const QPen & p )
 {
-    static char dash_line[]         = { 7, 3 };
-    static char dot_line[]          = { 1, 3 };
-    static char dash_dot_line[]     = { 7, 3, 2, 3 };
-    static char dash_dot_dot_line[] = { 7, 3, 2, 3, 2, 3 };
-
     cpen=p;
+    // the dash lists of QPainter::updatePen() on X11 (Windows-like: a
+    // pen of width 0 or 1 has dots of 3 pixels and gaps of twice the size)
+    char dashes[6];
+    int n = 0;
+    int dot = cpen.width();
+    int fudge = 1;
+    if ( dot <= 1 ) {
+	dot = 3;
+	fudge = 2;
+    }
     switch (cpen.style()) {
-        case DashLine:
-            setDashes( dash_line, sizeof(dash_line) );
-	    setDashedLines(TRUE);
-            break;
-        case DotLine:
-            setDashes( dot_line, sizeof(dot_line) );
-	    setDashedLines(TRUE);
-            break;
-        case DashDotLine:
-            setDashes( dash_dot_line, sizeof(dash_dot_line) );
-	    setDashedLines(TRUE);
-            break;
-        case DashDotDotLine:
-            setDashes( dash_dot_dot_line, sizeof(dash_dot_dot_line) );
-	    setDashedLines(TRUE);
-            break;
-        default:
-	    setDashedLines(FALSE);
-            break;
+    case DashLine:
+	dashes[0] = fudge * 3 * dot;
+	dashes[1] = fudge * dot;
+	n = 2;
+	break;
+    case DotLine:
+	dashes[0] = dot;
+	dashes[1] = dot;
+	n = 2;
+	break;
+    case DashDotLine:
+	dashes[0] = 3 * dot;
+	dashes[1] = fudge * dot;
+	dashes[2] = dot;
+	dashes[3] = fudge * dot;
+	n = 4;
+	break;
+    case DashDotDotLine:
+	dashes[0] = 3 * dot;
+	dashes[1] = dot;
+	dashes[2] = dot;
+	dashes[3] = dot;
+	dashes[4] = dot;
+	dashes[5] = dot;
+	n = 6;
+	break;
+    default:
+	break;
+    }
+    if ( n ) {
+	setDashes( dashes, n );
+	setDashedLines(TRUE);
+    } else {
+	setDashedLines(FALSE);
     }
 }
 
@@ -2520,6 +2585,14 @@ by drawPoint()
 template <const int depth, const int type>
 GFX_INLINE void QGfxRaster<depth,type>::drawPointUnclipped( int x, unsigned char* l)
 {
+    if ( depth == 32 && myrop != CopyROP ) {
+	((QRgb*)l)[x] = qt_gfx_rop32( pixel, ((QRgb*)l)[x], myrop );
+	return;
+    }
+    if ( depth == 1 && myrop != CopyROP ) {
+	qt_gfx_rop1( l + x/8, 1 << (x%8), pixel, myrop );
+	return;
+    }
     if( (myrop!=XorROP) && (myrop!=NotROP) ) {
 	if ( depth == 32 )
 	    ((QRgb*)l)[x] = pixel;
@@ -3268,6 +3341,11 @@ fillRect, and drawPolygon.
 template <const int depth, const int type>
 GFX_INLINE void QGfxRaster<depth,type>::hlineUnclipped( int x1,int x2,unsigned char* l)
 {
+    if ( ( depth == 32 || depth == 1 ) && myrop != CopyROP ) {
+	for ( int x = x1; x <= x2; x++ )
+	    drawPointUnclipped( x, l );
+	return;
+    }
     int w = x2-x1+1;
     if( (myrop!=XorROP) && (myrop!=NotROP) ) {
 	if ( depth == 32 ) {
@@ -3517,14 +3595,11 @@ GFX_INLINE void QGfxRaster<depth,type>::hImageLineUnclipped( int x1,int x2,
 	    while ( w-- ) {
 		if (srctype==SourceImage)
 		    gv = get_value_32(srcdepth,&srcdata);
-		if(myrop==XorROP) {
-		  *(myptr)^=gv;
-		  myptr++;
-		} else if(myrop==NotROP) {
-		  *(myptr)=~(*myptr);
-		  myptr++;
-		} else {
+		if(myrop==CopyROP) {
 		  *(myptr++) = gv;
+		} else {
+		  *(myptr)=qt_gfx_rop32(gv,*myptr,myrop);
+		  myptr++;
 		}
 	    }
 	} else {
@@ -3536,12 +3611,10 @@ GFX_INLINE void QGfxRaster<depth,type>::hImageLineUnclipped( int x1,int x2,
 		bool masked = TRUE;
 		GET_MASKED(reverse, w);
 		if ( !masked ) {
-		  if(myrop==XorROP) {
-		    *(myptr)^=gv;
-		  } else if(myrop==NotROP) {
-		    *(myptr)=~(*myptr);
-		  } else {
+		  if(myrop==CopyROP) {
 		    *(myptr) = gv;
+		  } else {
+		    *(myptr)=qt_gfx_rop32(gv,*myptr,myrop);
 		  }
 		}
 		myptr += inc;
@@ -3886,7 +3959,9 @@ GFX_INLINE void QGfxRaster<depth,type>::hImageLineUnclipped( int x1,int x2,
 				    m &= ~( 0x01 << i );
 			    } else
 #endif
-				if (gv)
+				if (myrop != CopyROP)
+				    qt_gfx_rop1( &m, 0x80 >> i, gv, myrop );
+				else if (gv)
 				    m |= 0x80 >> i;
 				else
 				    m &= ~( 0x80 >> i );
@@ -3920,7 +3995,9 @@ GFX_INLINE void QGfxRaster<depth,type>::hImageLineUnclipped( int x1,int x2,
 				    m &= ~( 0x80 >> i );
 			    } else
 #endif
-				if (gv)
+				if (myrop != CopyROP)
+				    qt_gfx_rop1( &m, 1 << i, gv, myrop );
+				else if (gv)
 				    m |= 1 << i;
 				else
 				    m &= ~( 1 << i );
@@ -4675,32 +4752,14 @@ void QGfxRaster<depth,type>::fillRect( int rx,int ry,int w,int h )
 
 	    myptr=((unsigned int *)scanLine(y1))+x1;
 
-	    if(myrop==XorROP) {
+	    if(myrop!=CopyROP) {
+	      // at 32 bpp calcPacking() gives frontadd = w (no packing)
 	      for(loopc=0;loopc<h;loopc++) {
-		for(loopc2=0;loopc2<frontadd;loopc2++)
-		  *(myptr++)^=pixel;
-		for(loopc2=0;loopc2<count;loopc2++) {
-		  *((PackType *)myptr)^=put;
-		  myptr+=2;
-		}
-		for(loopc2=0;loopc2<backadd;loopc2++)
-		  *(myptr++)^=pixel;
-		myptr+=add;
-	      }
-	    } else if(myrop==NotROP) {
-	      for(loopc=0;loopc<h;loopc++) {
-		for(loopc2=0;loopc2<frontadd;loopc2++) {
-		  *(myptr)=~(*myptr);
-		}
+		for(loopc2=0;loopc2<w;loopc2++) {
+		  *myptr=qt_gfx_rop32(pixel,*myptr,myrop);
 		  myptr++;
-		for(loopc2=0;loopc2<count;loopc2++) {
-		  *((PackType *)myptr)=~( *((PackType *)myptr));
-		  myptr+=2;
 		}
-		for(loopc2=0;loopc2<backadd;loopc2++) {
-		  *(myptr)=~(*myptr);
-		}
-		myptr+=add;
+		myptr+=linestep()/4-w;
 	      }
 	    } else {
 	      for(loopc=0;loopc<h;loopc++) {

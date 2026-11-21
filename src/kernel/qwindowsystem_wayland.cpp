@@ -509,13 +509,18 @@ static void request_activation( QWlWindow *win )
 // WM_NORMAL_HINTS); xdg state, applied with the next commit
 static void set_size_limits( QWlWindow *win, QWidget *w )
 {
-    int fw = win->rect.width() - w->width(), fh = win->rect.height() - w->height();
+    // xdg_toplevel: a protocol error for negative sizes or a maximum below
+    // the minimum, which X11 accepts in WM_NORMAL_HINTS and Qt has for a
+    // moment in setFixedSize() (minimum set first) or while the surface
+    // does not have the widget's new size yet
+    int fw = QMAX( win->rect.width() - w->width(), 0 );
+    int fh = QMAX( win->rect.height() - w->height(), 0 );
     QSize mn = w->minimumSize(), mx = w->maximumSize();
-    xdg_toplevel_set_min_size( win->toplevel, QMAX( mn.width(), 1 ) + fw,
-			       QMAX( mn.height(), 1 ) + fh );
+    int minw = QMAX( mn.width(), 1 ) + fw, minh = QMAX( mn.height(), 1 ) + fh;
+    xdg_toplevel_set_min_size( win->toplevel, minw, minh );
     xdg_toplevel_set_max_size( win->toplevel,
-	mx.width() < QWIDGETSIZE_MAX ? mx.width() + fw : 0,
-	mx.height() < QWIDGETSIZE_MAX ? mx.height() + fh : 0 );
+	mx.width() < QWIDGETSIZE_MAX ? QMAX( mx.width() + fw, minw ) : 0,
+	mx.height() < QWIDGETSIZE_MAX ? QMAX( mx.height() + fh, minh ) : 0 );
 }
 
 // QWidget::setMinimumSize/setMaximumSize of a mapped top-level

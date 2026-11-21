@@ -7,3 +7,4 @@ kernel/qgfx_qws.cpp
 kernel/qgfxraster_qws.cpp
 kernel/qwindowsystem_wayland.cpp
 kernel/qpaintdevice_wl.cpp
+kernel/qwidget_wl.cpp

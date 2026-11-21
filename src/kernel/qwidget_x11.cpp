@@ -66,6 +66,7 @@ void qt_updated_rootinfo();
 
 #ifndef QT_NO_XIM
 #include "qinputcontext_p.h"
+#include "qplatform_p.h"
 
 extern XIM qt_xim;
 extern XIMStyle qt_xim_style;
@@ -299,6 +300,7 @@ static void qt_net_change_wm_state(const QWidget* w, bool set, Atom one, Atom tw
 
 void QWidget::create( WId window, bool initializeWindow, bool destroyOldWindow)
 {
+    QT_WL_DISPATCH( return create_wl( window, initializeWindow, destroyOldWindow ) );
     if ( testWState(WState_Created) && window == 0 )
 	return;
 
@@ -712,6 +714,7 @@ void QWidget::create( WId window, bool initializeWindow, bool destroyOldWindow)
 
 void QWidget::destroy( bool destroyWindow, bool destroySubWindows )
 {
+    QT_WL_DISPATCH( return destroy_wl( destroyWindow, destroySubWindows ) );
     deactivateWidgetCleanup();
     if ( testWState(WState_Created) ) {
 	clearWState( WState_Created );
@@ -763,6 +766,7 @@ void QWidget::destroy( bool destroyWindow, bool destroySubWindows )
 
 void QWidget::reparentSys( QWidget *parent, WFlags f, const QPoint &p, bool showIt )
 {
+    QT_WL_DISPATCH( return reparentSys_wl( parent, f, p, showIt ) );
     extern void qPRCreate( const QWidget *, Window );
 
     Display *dpy = x11Display();
@@ -914,6 +918,7 @@ void QWidget::reparentSys( QWidget *parent, WFlags f, const QPoint &p, bool show
 
 QPoint QWidget::mapToGlobal( const QPoint &pos ) const
 {
+    QT_WL_DISPATCH( return mapToGlobal_wl( pos ) );
     int	   x, y;
     Window child;
     XTranslateCoordinates( x11Display(), winId(),
@@ -931,6 +936,7 @@ QPoint QWidget::mapToGlobal( const QPoint &pos ) const
 
 QPoint QWidget::mapFromGlobal( const QPoint &pos ) const
 {
+    QT_WL_DISPATCH( return mapFromGlobal_wl( pos ) );
     int	   x, y;
     Window child;
     XTranslateCoordinates( x11Display(),
@@ -964,6 +970,7 @@ QPoint QWidget::mapFromGlobal( const QPoint &pos ) const
 void QWidget::setMicroFocusHint(int x, int y, int width, int height,
 				bool text, QFont *f )
 {
+    QT_WL_DISPATCH( return setMicroFocusHint_wl( x, y, width, height, text, f ) );
 #ifndef QT_NO_XIM
     if ( text ) {
 	QWidget* tlw = topLevelWidget();
@@ -999,6 +1006,7 @@ void QWidget::setFontSys( QFont * )
 
 void QWidget::setBackgroundColorDirect( const QColor &color )
 {
+    QT_WL_DISPATCH( return setBackgroundColorDirect_wl( color ) );
     bg_col = color;
     if ( extra && extra->bg_pix ) {		// kill the background pixmap
 	delete extra->bg_pix;
@@ -1012,6 +1020,7 @@ static int allow_null_pixmaps = 0;
 
 void QWidget::setBackgroundPixmapDirect( const QPixmap &pixmap )
 {
+    QT_WL_DISPATCH( return setBackgroundPixmapDirect_wl( pixmap ) );
     QPixmap old;
     if ( extra && extra->bg_pix )
 	old = *extra->bg_pix;
@@ -1053,6 +1062,7 @@ void QWidget::setBackgroundPixmapDirect( const QPixmap &pixmap )
 */
 void QWidget::setBackgroundEmpty()
 {
+    QT_WL_DISPATCH( return setBackgroundEmpty_wl() );
     allow_null_pixmaps++;
     setErasePixmap(QPixmap());
     allow_null_pixmaps--;
@@ -1066,6 +1076,7 @@ void QWidget::setBackgroundX11Relative()
 
 void QWidget::setCursor( const QCursor &cursor )
 {
+    QT_WL_DISPATCH( return setCursor_wl( cursor ) );
     if ( cursor.handle() != arrowCursor.handle()
 	 || (extra && extra->curs) ) {
 	createExtra();
@@ -1079,6 +1090,7 @@ void QWidget::setCursor( const QCursor &cursor )
 
 void QWidget::unsetCursor()
 {
+    QT_WL_DISPATCH( return unsetCursor_wl() );
     if ( extra ) {
 	delete extra->curs;
 	extra->curs = 0;
@@ -1140,6 +1152,7 @@ qstring_to_xtp( const QString& s )
 
 void QWidget::setCaption( const QString &caption )
 {
+    QT_WL_DISPATCH( return setCaption_wl( caption ) );
     if ( QWidget::caption() == caption )
 	return;
 
@@ -1157,6 +1170,7 @@ void QWidget::setCaption( const QString &caption )
 
 void QWidget::setIcon( const QPixmap &pixmap )
 {
+    QT_WL_DISPATCH( return setIcon_wl( pixmap ) );
     if ( extra && extra->topextra ) {
 	delete extra->topextra->icon;
 	extra->topextra->icon = 0;
@@ -1193,6 +1207,7 @@ void QWidget::setIcon( const QPixmap &pixmap )
 
 void QWidget::setIconText( const QString &iconText )
 {
+    QT_WL_DISPATCH( return setIconText_wl( iconText ) );
     if (QWidget::iconText() == iconText)
         return;
 
@@ -1206,6 +1221,7 @@ void QWidget::setIconText( const QString &iconText )
 
 void QWidget::setMouseTracking( bool enable )
 {
+    QT_WL_DISPATCH( return setMouseTracking_wl( enable ) );
     bool gmt = QApplication::hasGlobalMouseTracking();
     if ( !enable == !testWState(WState_MouseTracking) && !gmt )
 	return;
@@ -1267,6 +1283,7 @@ void QWidget::setMouseTracking( bool enable )
 
 void QWidget::grabMouse()
 {
+    QT_WL_DISPATCH( return grabMouse_wl() );
     if ( isVisible() && !qt_nograb() ) {
 	if ( mouseGrb )
 	    mouseGrb->releaseMouse();
@@ -1310,6 +1327,7 @@ void QWidget::grabMouse()
 
 void QWidget::grabMouse( const QCursor &cursor )
 {
+    QT_WL_DISPATCH( return grabMouse_wl( cursor ) );
     if ( !qt_nograb() ) {
 	if ( mouseGrb )
 	    mouseGrb->releaseMouse();
@@ -1344,6 +1362,7 @@ void QWidget::grabMouse( const QCursor &cursor )
 
 void QWidget::releaseMouse()
 {
+    QT_WL_DISPATCH( return releaseMouse_wl() );
     if ( !qt_nograb() && mouseGrb == this ) {
 	XUngrabPointer( x11Display(),  qt_x_time );
 	XFlush( x11Display() );
@@ -1371,6 +1390,7 @@ void QWidget::releaseMouse()
 
 void QWidget::grabKeyboard()
 {
+    QT_WL_DISPATCH( return grabKeyboard_wl() );
     if ( !qt_nograb() ) {
 	if ( keyboardGrb )
 	    keyboardGrb->releaseKeyboard();
@@ -1388,6 +1408,7 @@ void QWidget::grabKeyboard()
 
 void QWidget::releaseKeyboard()
 {
+    QT_WL_DISPATCH( return releaseKeyboard_wl() );
     if ( !qt_nograb() && keyboardGrb == this ) {
 	XUngrabKeyboard( x11Display(), qt_x_time );
 	keyboardGrb = 0;
@@ -1406,6 +1427,7 @@ void QWidget::releaseKeyboard()
 
 QWidget *QWidget::mouseGrabber()
 {
+    QT_WL_DISPATCH( return mouseGrabber_wl() );
     return mouseGrb;
 }
 
@@ -1420,6 +1442,7 @@ QWidget *QWidget::mouseGrabber()
 
 QWidget *QWidget::keyboardGrabber()
 {
+    QT_WL_DISPATCH( return keyboardGrabber_wl() );
     return keyboardGrb;
 }
 
@@ -1448,6 +1471,7 @@ QWidget *QWidget::keyboardGrabber()
 
 void QWidget::setActiveWindow()
 {
+    QT_WL_DISPATCH( return setActiveWindow_wl() );
     QWidget *tlw = topLevelWidget();
     if ( tlw->isVisible() && !tlw->topData()->embedded && !qt_deferred_map_contains(tlw) ) {
 	XSetInputFocus( x11Display(), tlw->winId(), RevertToNone, qt_x_time);
@@ -1478,6 +1502,7 @@ void QWidget::setActiveWindow()
 
 void QWidget::update()
 {
+    QT_WL_DISPATCH( return update_wl() );
     if ( (widget_state & (WState_Visible|WState_BlockUpdates)) ==
 	 WState_Visible )
 	QApplication::postEvent( this, new QPaintEvent( clipRegion(), !testWFlags(WRepaintNoErase) ) );
@@ -1509,6 +1534,7 @@ void QWidget::update()
 
 void QWidget::update( int x, int y, int w, int h )
 {
+    QT_WL_DISPATCH( return update_wl( x, y, w, h ) );
     if ( w && h &&
 	 (widget_state & (WState_Visible|WState_BlockUpdates)) == WState_Visible ) {
 	if ( w < 0 )
@@ -1573,6 +1599,7 @@ void QWidget::update( int x, int y, int w, int h )
 
 void QWidget::repaint( int x, int y, int w, int h, bool erase )
 {
+    QT_WL_DISPATCH( return repaint_wl( x, y, w, h, erase ) );
     if ( (widget_state & (WState_Visible|WState_BlockUpdates)) == WState_Visible ) {
 	if ( x > crect.width() || y > crect.height() )
 	    return;
@@ -1619,6 +1646,7 @@ void QWidget::repaint( int x, int y, int w, int h, bool erase )
 
 void QWidget::repaint( const QRegion& reg, bool erase )
 {
+    QT_WL_DISPATCH( return repaint_wl( reg, erase ) );
     if ( (widget_state & (WState_Visible|WState_BlockUpdates)) == WState_Visible ) {
 	QPaintEvent e( reg, erase );
 	qt_set_paintevent_clipping( this, reg );
@@ -1640,6 +1668,7 @@ void QWidget::repaint( const QRegion& reg, bool erase )
 
 void QWidget::setWindowState(uint newstate)
 {
+    QT_WL_DISPATCH( return setWindowState_wl( newstate ) );
     bool needShow = FALSE;
     uint oldstate = windowState();
     if (isTopLevel()) {
@@ -1766,6 +1795,7 @@ void QWidget::setWindowState(uint newstate)
 
 void QWidget::showWindow()
 {
+    QT_WL_DISPATCH( return showWindow_wl() );
     if ( isTopLevel()  ) {
 	XWMHints *h = XGetWMHints( x11Display(), winId() );
 	XWMHints  wm_hints;
@@ -1836,6 +1866,7 @@ void QWidget::showWindow()
 
 void QWidget::hideWindow()
 {
+    QT_WL_DISPATCH( return hideWindow_wl() );
     clearWState( WState_Exposed );
     deactivateWidgetCleanup();
     if ( isTopLevel() ) {
@@ -1868,6 +1899,7 @@ void QWidget::hideWindow()
 
 void QWidget::raise()
 {
+    QT_WL_DISPATCH( return raise_wl() );
     QWidget *p = parentWidget();
     if ( p && p->childObjects && p->childObjects->findRef(this) >= 0 )
 	p->childObjects->append( p->childObjects->take() );
@@ -1885,6 +1917,7 @@ void QWidget::raise()
 
 void QWidget::lower()
 {
+    QT_WL_DISPATCH( return lower_wl() );
     QWidget *p = parentWidget();
     if ( p && p->childObjects && p->childObjects->findRef(this) >= 0 )
 	p->childObjects->insert( 0, p->childObjects->take() );
@@ -1901,6 +1934,7 @@ void QWidget::lower()
 */
 void QWidget::stackUnder( QWidget* w)
 {
+    QT_WL_DISPATCH( return stackUnder_wl( w ) );
     QWidget *p = parentWidget();
     if ( !w || isTopLevel() || p != w->parentWidget() || this == w )
 	return;
@@ -1974,6 +2008,7 @@ static void do_size_hints( QWidget* widget, QWExtra *x )
 
 void QWidget::internalSetGeometry( int x, int y, int w, int h, bool isMove )
 {
+    QT_WL_DISPATCH( return internalSetGeometry_wl( x, y, w, h, isMove ) );
     Display *dpy = x11Display();
 
     if ( testWFlags(WType_Desktop) )
@@ -2078,6 +2113,7 @@ void QWidget::internalSetGeometry( int x, int y, int w, int h, bool isMove )
 
 void QWidget::setMinimumSize( int minw, int minh )
 {
+    QT_WL_DISPATCH( return setMinimumSize_wl( minw, minh ) );
 #if defined(QT_CHECK_RANGE)
     if ( minw < 0 || minh < 0 )
 	qWarning("QWidget::setMinimumSize: The smallest allowed size is (0,0)");
@@ -2107,6 +2143,7 @@ void QWidget::setMinimumSize( int minw, int minh )
 */
 void QWidget::setMaximumSize( int maxw, int maxh )
 {
+    QT_WL_DISPATCH( return setMaximumSize_wl( maxw, maxh ) );
 #if defined(QT_CHECK_RANGE)
     if ( maxw > QWIDGETSIZE_MAX || maxh > QWIDGETSIZE_MAX ) {
 	qWarning("QWidget::setMaximumSize: (%s/%s) "
@@ -2148,6 +2185,7 @@ void QWidget::setMaximumSize( int maxw, int maxh )
 */
 void QWidget::setSizeIncrement( int w, int h )
 {
+    QT_WL_DISPATCH( return setSizeIncrement_wl( w, h ) );
     QTLWExtra* x = topData();
     if ( x->incw == w && x->inch == h )
 	return;
@@ -2165,6 +2203,7 @@ void QWidget::setSizeIncrement( int w, int h )
 */
 void QWidget::setBaseSize( int basew, int baseh )
 {
+    QT_WL_DISPATCH( return setBaseSize_wl( basew, baseh ) );
     createTLExtra();
     QTLWExtra* x = topData();
     if ( x->basew == basew && x->baseh == baseh )
@@ -2202,6 +2241,7 @@ void QWidget::setBaseSize( int basew, int baseh )
 
 void QWidget::erase( int x, int y, int w, int h )
 {
+    QT_WL_DISPATCH( return erase_wl( x, y, w, h ) );
     extern void qt_erase_rect( QWidget*, const QRect& ); // in qpainer_x11.cpp
     if ( w < 0 )
 	w = crect.width()  - x;
@@ -2222,6 +2262,7 @@ void QWidget::erase( int x, int y, int w, int h )
 
 void QWidget::erase( const QRegion& reg )
 {
+    QT_WL_DISPATCH( return erase_wl( reg ) );
     extern void qt_erase_region( QWidget*, const QRegion& ); // in qpainer_x11.cpp
     qt_erase_region( this, reg );
 }
@@ -2243,6 +2284,7 @@ void QWidget::erase( const QRegion& reg )
 
 void QWidget::scroll( int dx, int dy )
 {
+    QT_WL_DISPATCH( return scroll_wl( dx, dy ) );
     scroll( dx, dy, QRect() );
 }
 
@@ -2258,6 +2300,7 @@ void QWidget::scroll( int dx, int dy )
 */
 void QWidget::scroll( int dx, int dy, const QRect& r )
 {
+    QT_WL_DISPATCH( return scroll_wl( dx, dy, r ) );
     if ( testWState( WState_BlockUpdates ) && !children() )
 	return;
     bool valid_rect = r.isValid();
@@ -2357,6 +2400,7 @@ void QWidget::scroll( int dx, int dy, const QRect& r )
 
 void QWidget::drawText( int x, int y, const QString &str )
 {
+    QT_WL_DISPATCH( return drawText_wl( x, y, str ) );
     if ( testWState(WState_Visible) ) {
 	QPainter paint;
 	paint.begin( this );
@@ -2377,6 +2421,7 @@ void QWidget::drawText( int x, int y, const QString &str )
 
 int QWidget::metric( int m ) const
 {
+    QT_WL_DISPATCH( return metric_wl( m ) );
     int val;
     if ( m == QPaintDeviceMetrics::PdmWidth ) {
 	val = crect.width();
@@ -2428,6 +2473,8 @@ int QWidget::metric( int m ) const
 
 void QWidget::createSysExtra()
 {
+    extra->wl = 0;
+    QT_WL_DISPATCH( return createSysExtra_wl() );
     extra->xDndProxy = 0;
     extra->children_use_dnd = FALSE;
     extra->compress_events = TRUE;
@@ -2435,16 +2482,19 @@ void QWidget::createSysExtra()
 
 void QWidget::deleteSysExtra()
 {
+    QT_WL_DISPATCH( return deleteSysExtra_wl() );
 }
 
 void QWidget::createTLSysExtra()
 {
+    QT_WL_DISPATCH( return createTLSysExtra_wl() );
     // created lazily
     extra->topextra->xic = 0;
 }
 
 void QWidget::deleteTLSysExtra()
 {
+    QT_WL_DISPATCH( return deleteTLSysExtra_wl() );
     destroyInputContext();
 }
 
@@ -2502,11 +2552,13 @@ void QWidget::checkChildrenDnd()
 */
 bool QWidget::acceptDrops() const
 {
+    QT_WL_DISPATCH( return acceptDrops_wl() );
     return testWState( WState_DND );
 }
 
 void QWidget::setAcceptDrops( bool on )
 {
+    QT_WL_DISPATCH( return setAcceptDrops_wl( on ) );
     if ( testWState(WState_DND) != on ) {
 	if ( qt_dnd_enable( this, on ) ) {
 	    if ( on )
@@ -2535,6 +2587,7 @@ void QWidget::setAcceptDrops( bool on )
 
 void QWidget::setMask( const QRegion& region )
 {
+    QT_WL_DISPATCH( return setMask_wl( region ) );
     XShapeCombineRegion( x11Display(), winId(), ShapeBounding, 0, 0,
 			 region.handle(), ShapeSet );
 }
@@ -2559,6 +2612,7 @@ void QWidget::setMask( const QRegion& region )
 
 void QWidget::setMask( const QBitmap &bitmap )
 {
+    QT_WL_DISPATCH( return setMask_wl( bitmap ) );
     QBitmap bm = bitmap;
     if ( bm.x11Screen() != x11Screen() )
 	bm.x11SetScreen( x11Screen() );
@@ -2574,6 +2628,7 @@ void QWidget::setMask( const QBitmap &bitmap )
 
 void QWidget::clearMask()
 {
+    QT_WL_DISPATCH( return clearMask_wl() );
     XShapeCombineMask( x11Display(), winId(), ShapeBounding, 0, 0,
 		       None, ShapeSet );
 }
@@ -2582,6 +2637,7 @@ void QWidget::clearMask()
  */
 void QWidget::setName( const char *name )
 {
+    QT_WL_DISPATCH( return setName_wl( name ) );
     QObject::setName( name );
     if ( isTopLevel() ) {
 	XChangeProperty( x11Display(), winId(),
@@ -2600,6 +2656,7 @@ void QWidget::setName( const char *name )
 
 void QWidget::updateFrameStrut() const
 {
+    QT_WL_DISPATCH( return updateFrameStrut_wl() );
     QWidget *that = (QWidget *) this;
 
     if (! isVisible() || isDesktop()) {
@@ -2679,6 +2736,7 @@ void QWidget::updateFrameStrut() const
 
 void QWidget::createInputContext()
 {
+    QT_WL_DISPATCH( return );			// no XIM on Wayland
     QWidget *tlw = topLevelWidget();
     QTLWExtra *topdata = tlw->topData();
 
@@ -2713,6 +2771,7 @@ void QWidget::destroyInputContext()
 */
 void QWidget::resetInputContext()
 {
+    QT_WL_DISPATCH( return resetInputContext_wl() );
 #ifndef QT_NO_XIM
     if ((qt_xim_style & XIMPreeditCallbacks) && hasFocus()) {
 	QWidget *tlw = topLevelWidget();
@@ -2732,6 +2791,7 @@ void QWidget::resetInputContext()
 
 void QWidget::focusInputContext()
 {
+    QT_WL_DISPATCH( return );			// no XIM on Wayland
 #ifndef QT_NO_XIM
     QWidget *tlw = topLevelWidget();
     if (!tlw->isPopup() || isInputMethodEnabled()) {

@@ -67,6 +67,9 @@ int qws_client_id = 0;
 int *qt_last_x = 0;
 int *qt_last_y = 0;
 WId qt_last_cursor = 0xffffffff;
+QWidget *qt_pressGrab = 0;
+QWidget *qt_mouseGrb = 0;
+bool qws_overrideCursor = FALSE;
 QWSDisplay *qt_fbdpy = 0;			// QWS `display'
 static const char *wl_appName = 0;		// application name (identify)
 #define appName wl_appName
@@ -780,6 +783,55 @@ void qt_clipboard_changed( int )
 
 
 /*****************************************************************************
+  The event loop's Wayland source (qeventloop_x11_glib.cpp)
+ *****************************************************************************/
+
+extern int qt_wl_server_fd();			// qwindowsystem_wayland.cpp
+extern void qt_wl_read_events();
+
+int qt_wl_fd()
+{
+    return qt_wl_server_fd();
+}
+
+// Before the loop polls: commit what was painted, flush the requests;
+// TRUE if QWS events wait
+bool qt_wl_prepare()
+{
+    if ( !qt_fbdpy )
+	return FALSE;
+    qt_wl_flush();
+    return qt_fbdpy->eventPending();
+}
+
+// The display fd is readable
+void qt_wl_read()
+{
+    qt_wl_read_events();
+}
+
+bool qt_wl_events_pending()
+{
+    return qt_fbdpy && qt_fbdpy->eventPending();
+}
+
+// Delivers the queued QWS events; returns how many
+int qt_wl_process_events( int flags )
+{
+    Q_UNUSED( flags );
+    int n = 0;
+    while ( qt_fbdpy && qt_fbdpy->eventPending() ) {
+	QWSEvent *event = qt_fbdpy->getEvent();
+	// TODO (runtime-platform step 6): QApplication::qwsProcessEvent of
+	// the prototype (the QETWidget event translation)
+	delete event;
+	n++;
+    }
+    return n;
+}
+
+
+/*****************************************************************************
   Start-up and clean-up
  *****************************************************************************/
 
@@ -835,6 +887,17 @@ void qt_init_wl( int *, char ** )
 #if defined(QT_THREAD_SUPPORT)
     QThread::initialize();
 #endif
+}
+
+void qt_wl_screens( int *count, QRect **rects, QRect **workareas )
+{
+    // TODO: one screen per wl_output (the server binds only the first)
+    *count = 1;
+    delete [] *rects;
+    *rects = new QRect[1];
+    (*rects)[0] = QRect( 0, 0, qt_screen->width(), qt_screen->height() );
+    delete [] *workareas;
+    *workareas = new QRect[1];
 }
 
 void qt_cleanup_wl()

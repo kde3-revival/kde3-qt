@@ -40,6 +40,7 @@
 #include "qapplication.h"
 #include "qobjectlist.h"
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 // defined in qwidget_x11.cpp
 extern int qt_x11_create_desktop_on_screen;
@@ -199,6 +200,8 @@ static int qt_xrandr_monitor_rects( QRect **rects )
 
 void QDesktopWidgetPrivate::init()
 {
+    // Wayland (qapplication_wl.cpp): the screens are the outputs
+    QT_WL_DISPATCH( qt_wl_screens( &screenCount, &rects, &workareas ); return );
     // the arrays are kept when the number of screens stays the same: the
     // references screenGeometry() and availableGeometry() return stay
     // valid across a change of the monitors

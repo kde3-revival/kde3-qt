@@ -54,6 +54,10 @@
 
 class QLayout;
 struct QWExtra;
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+struct QWidgetWlData;
+class QGfx;
+#endif
 struct QTLWExtra;
 class QFocusData;
 class QCursor;
@@ -648,6 +652,11 @@ private:
     QLayout 	*lay_out;
 #endif
     QWExtra	*extra;
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+    // Qt itself: the Wayland back end (non-virtual, no data)
+#include "qwidget_wl_decl.h"
+private:
+#endif
 #if defined(Q_WS_QWS)
     QRegion	 req_region;			// Requested region
     mutable QRegion	 paintable_region;	// Paintable region
@@ -1018,6 +1027,9 @@ struct Q_EXPORT QWExtra {
 #endif
     QRect micro_focus_hint;			// micro focus hint
     QSizePolicy size_policy;
+#if defined(Q_WS_X11)
+    struct QWidgetWlData *wl;			// the Wayland back end's state
+#endif
 };
 
 #define Q_DEFINED_QWIDGET

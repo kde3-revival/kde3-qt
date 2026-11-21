@@ -40,4 +40,9 @@ extern Q_EXPORT bool qt_wayland;
 // while both exist)
 void qt_choose_platform();
 
+class QRect;
+// Wayland: the screens of QDesktopWidget (count, geometries, empty work
+// areas), new[]-allocated; replaces the arrays it is given
+void qt_wl_screens( int *count, QRect **rects, QRect **workareas );
+
 #endif

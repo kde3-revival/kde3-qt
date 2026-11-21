@@ -24,3 +24,9 @@ int qt_wl_bytes_per_line( const QPaintDevice *pd )
     Q_UNUSED( pd );
     return 0;
 }
+
+// The painters on widgets get a new QGfx when the regions change.
+// TODO (runtime-platform step 4: QPainter through WlDev)
+void qwsUpdateActivePainters()
+{
+}

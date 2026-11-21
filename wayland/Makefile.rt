@@ -49,7 +49,7 @@ OPT  ?= -O2
 CXXFLAGS := -pipe -pthread -Wall -W $(OPT) -fPIC -MMD -MP $(DEFS) $(INCS)
 CFLAGS   := -pipe -Wall -W $(OPT) -fPIC -MMD -MP $(DEFS) $(INCS)
 # Qt's own sources (not the test programs) see the private *_wl members
-LIBFLAGS := $(CXXFLAGS) -DQT_WL_BACKEND
+LIBFLAGS := $(CXXFLAGS) -DQT_WL_BACKEND -I$(SRCROOT)/src/kernel
 
 LIB := $(BUILD)/lib/libkde3-qt.so.3
 
@@ -57,7 +57,7 @@ all: $(LIB)
 
 $(LIB): $(OBJS) $(MOCOBJS)
 	@mkdir -p $(dir $@)
-	$(CXX) -shared -Wl,-soname,libkde3-qt.so.3 -Wl,--no-undefined -o $@ $^ $(PKG_LIBS)
+	$(CXX) $(LDFLAGS) -shared -Wl,-soname,libkde3-qt.so.3 -Wl,--no-undefined -o $@ $^ $(PKG_LIBS)
 	ln -sf libkde3-qt.so.3 $(BUILD)/lib/libkde3-qt.so
 
 $(BUILD)/obj/%.o: $(SRCROOT)/src/%.cpp | $(MOCINC)

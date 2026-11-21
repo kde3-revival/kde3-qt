@@ -35,6 +35,13 @@
   posted	G_PRIORITY_DEFAULT	events were posted since the last send
   X11		G_PRIORITY_DEFAULT	the X fd is readable or Xlib has queued
 					events (XEventsQueued(QueuedAfterFlush))
+  Wayland	G_PRIORITY_DEFAULT	instead of X11 when Qt runs on Wayland
+					(qt_wayland): the display fd is readable
+					or the QWS event queue of the back end
+					(qapplication_wl.cpp) is not empty; its
+					prepare dispatches what was read
+					already, commits the painted surfaces
+					and flushes the requests
   sockets	G_PRIORITY_DEFAULT	the fd of a socket notifier is ready (one
 					g_source_add_unix_fd() tag per notifier)
   timers	G_PRIORITY_DEFAULT	a timer with a non-zero interval expired
@@ -88,6 +95,7 @@
 #include "qmetaobject.h"
 #include "qt_x11_p.h"
 #include "qeventloop_x11_p.h"
+#include "qplatform_p.h"
 
 #if defined(QT_THREAD_SUPPORT)
 #  include "qmutex.h"
@@ -110,6 +118,13 @@ extern bool qt_is_gui_used;
 extern Qt::HANDLE qt_get_application_thread_id();
 #endif
 extern uint qGlobalPostedEventsCount();
+
+// from qapplication_wl.cpp (the Wayland back end)
+extern int qt_wl_fd();
+extern bool qt_wl_prepare();
+extern void qt_wl_read();
+extern int qt_wl_process_events( int flags );
+extern bool qt_wl_events_pending();
 
 // from qeventloop_unix.cpp
 extern timeval *qt_wait_timer();
@@ -139,6 +154,7 @@ struct QEventLoopGlib
 
     void attach();
     void setupX11();
+    void setupWayland();
     void cleanupX11();
     GSource *newSource( GSourceFuncs *funcs, int priority, const char *name );
 
@@ -159,6 +175,8 @@ struct QEventLoopGlib
     SourcePtr timerSource;
     SourcePtr zeroTimerSource;
     gpointer x11Tag;
+    SourcePtr wlSource;			// on Wayland instead of x11Source
+    gpointer wlTag;
 
     // incremented for each X event, socket notifier activation and timer
     // with a non-zero interval; processEvents() returns whether it changed
@@ -369,6 +387,14 @@ void setQuiet( QEventLoopGlib *g, bool quiet )
 	    g->x11Tag = g_source_add_unix_fd( g->x11Source.get(), d->xfd, G_IO_IN );
 	}
     }
+    if ( g->wlSource ) {
+	if ( quiet && g->wlTag ) {
+	    g_source_remove_unix_fd( g->wlSource.get(), g->wlTag );
+	    g->wlTag = 0;
+	} else if ( !quiet && !g->wlTag ) {
+	    g->wlTag = g_source_add_unix_fd( g->wlSource.get(), d->xfd, G_IO_IN );
+	}
+    }
 }
 
 /*
@@ -477,6 +503,49 @@ gboolean x11Dispatch( GSource *source, GSourceFunc, gpointer )
 }
 
 GSourceFuncs x11Funcs = { x11Prepare, x11Check, x11Dispatch, 0, 0, 0 };
+
+
+/*****************************************************************************
+  Wayland events (qt_wayland): the display fd, and the QWS events that the
+  in-process server of the back end queued
+ *****************************************************************************/
+
+gboolean wlPrepare( GSource *source, gint *timeout )
+{
+    *timeout = -1;
+    if ( loopOf( source )->d->shortcut )
+	return FALSE;
+    // dispatches what a roundtrip read already, commits, flushes
+    return qt_wl_prepare();
+}
+
+gboolean wlCheck( GSource *source )
+{
+    QEventLoopGlib *g = loopOf( source );
+    if ( g->d->shortcut )
+	return FALSE;
+    return ( g->wlTag && ( g_source_query_unix_fd( source, g->wlTag ) & G_IO_IN ) ) ||
+	qt_wl_events_pending();
+}
+
+gboolean wlDispatch( GSource *source, GSourceFunc, gpointer )
+{
+    QEventLoopGlib *g = loopOf( source );
+    QEventLoopPrivate *d = g->d;
+    if ( d->shortcut )
+	return G_SOURCE_CONTINUE;
+    DispatchLock lock( g );
+    if ( g->wlTag && ( g_source_query_unix_fd( source, g->wlTag ) & G_IO_IN ) )
+	qt_wl_read();
+    QApplication::sendPostedEvents();
+    int nevents = qt_wl_process_events( QEventLoop::AllEvents );
+    g->delivered += nevents;
+    if ( !d->shortcut )
+	QApplication::sendPostedEvents();
+    return G_SOURCE_CONTINUE;
+}
+
+GSourceFuncs wlFuncs = { wlPrepare, wlCheck, wlDispatch, 0, 0, 0 };
 
 
 /*****************************************************************************
@@ -789,7 +858,7 @@ QEventLoopGlib::QEventLoopGlib( QEventLoop *loop, QEventLoopPrivate *priv )
     : q( loop ), d( priv ),
       context( g_main_context_ref( g_main_context_default() ) ),
       acquired( FALSE ), attachTried( FALSE ),
-      oldPollFunc( 0 ), x11Tag( 0 ), delivered( 0 ),
+      oldPollFunc( 0 ), x11Tag( 0 ), wlTag( 0 ), delivered( 0 ),
       postedSerial( 1 ), sentSerial( 0 ),	// send what was posted before
       wakePending( FALSE ), crossWake( FALSE ), privatePolling( FALSE ),
 #if defined(QT_THREAD_SUPPORT)
@@ -852,7 +921,7 @@ void QEventLoopGlib::attach()
 	g_main_context_set_poll_func( context, qtPoll );
 	qt_glib_loop = this;
     }
-    GSource *sources[] = { postedSource.get(), x11Source.get(), socketSource.get(),
+    GSource *sources[] = { postedSource.get(), x11Source.get(), wlSource.get(), socketSource.get(),
 			   timerSource.get(), zeroTimerSource.get() };
     for ( GSource *source : sources ) {
 	if ( source )
@@ -904,6 +973,10 @@ GSource *QEventLoopGlib::newSource( GSourceFuncs *funcs, int priority, const cha
 
 void QEventLoopGlib::setupX11()
 {
+    if ( QT_WL_LIKELY_X11( qt_wayland ) ) {
+	setupWayland();
+	return;
+    }
     // the display may not be open yet (event loop created before the
     // QApplication), then appStartingUp() does this
     if ( x11Source || !qt_is_gui_used || !QPaintDevice::x11AppDisplay() )
@@ -931,8 +1004,36 @@ void QEventLoopGlib::setupX11()
     }
 }
 
+// as setupX11(), for the Wayland display
+void QEventLoopGlib::setupWayland()
+{
+    if ( wlSource || !qt_is_gui_used || qt_wl_fd() < 0 )
+	return;
+    d->xfd = qt_wl_fd();
+    wlSource.reset( newSource( &wlFuncs, G_PRIORITY_DEFAULT, "Qt Wayland events" ) );
+    wlTag = quiet ? 0 : g_source_add_unix_fd( wlSource.get(), d->xfd, G_IO_IN );
+    if ( socketSource ) {
+	SourcePtr sockets( std::move( socketSource ) ), timers( std::move( timerSource ) );
+	socketSource.reset( newSource( &socketFuncs, G_PRIORITY_DEFAULT, "Qt socket notifiers" ) );
+	timerSource.reset( newSource( &timerFuncs, G_PRIORITY_DEFAULT, "Qt timers" ) );
+	for ( int type = 0; type < 3; ++type ) {
+	    QPtrList<QSockNot> *list = d->sn_vec[type].list;
+	    if ( !list )
+		continue;
+	    QPtrListIterator<QSockNot> it( *list );
+	    for ( QSockNot *sn; ( sn = it.current() ); ++it ) {
+		if ( polled( sn ) )
+		    sn->tag = g_source_add_unix_fd( socketSource.get(), sn->fd,
+						    socketConditions[type] );
+	    }
+	}
+    }
+}
+
 void QEventLoopGlib::cleanupX11()
 {
+    wlSource.reset();
+    wlTag = 0;
     x11Source.reset();
     x11Tag = 0;
     d->xfd = -1;
@@ -1080,7 +1181,8 @@ void QEventLoop::wakeUp()
 bool QEventLoop::hasPendingEvents() const
 {
     return qGlobalPostedEventsCount() ||
-	( d->glib->x11Source && XPending( QPaintDevice::x11AppDisplay() ) );
+	( d->glib->x11Source && XPending( QPaintDevice::x11AppDisplay() ) ) ||
+	( d->glib->wlSource && qt_wl_events_pending() );
 }
 
 /*
@@ -1108,6 +1210,12 @@ static bool processQtEvents( QEventLoop *q, QEventLoopGlib *g,
 	case QtX11EventsDone:
 	    break;
 	}
+    } else if ( g->wlSource ) {
+	QApplication::sendPostedEvents();
+	nevents = qt_wl_process_events( flags );
+	g->delivered += nevents;
+	if ( d->shortcut )
+	    return FALSE;
     }
 
     if ( d->shortcut )
@@ -1140,8 +1248,10 @@ static bool processQtEvents( QEventLoop *q, QEventLoopGlib *g,
 
     std::vector<pollfd> fds;
     std::vector<QSockNot *> notifiers;
-    if ( g->x11Source )
+    if ( g->x11Source || g->wlSource )
 	fds.push_back( { d->xfd, POLLIN, 0 } );
+    if ( g->wlSource && qt_wl_prepare() )
+	timeout = 0;			// QWS events are queued already
     if ( d->thread_pipe[0] != -1 )
 	fds.push_back( { d->thread_pipe[0], POLLIN, 0 } );
     const size_t firstNotifier = fds.size();
@@ -1185,6 +1295,9 @@ static bool processQtEvents( QEventLoop *q, QEventLoopGlib *g,
 
     if ( d->thread_pipe[0] != -1 )
 	drainWakePipe( d );
+
+    if ( g->wlSource && nsel > 0 && ( fds[0].revents & POLLIN ) )
+	qt_wl_read();			// delivered by the next call
 
     qt_run_postselect_handlers();
 

@@ -1944,27 +1944,39 @@ static void registry_remove( void *, wl_registry *, uint32_t ) {}
 static const wl_registry_listener registry_listener = { registry_global, registry_remove };
 
 /*****************************************************************************
-  Event loop: the display fd as a socket notifier (no moc needed: the
-  notifier receives QEvent::SockAct itself)
+  Event loop: the GLib loop has a source for the display fd
+  (qeventloop_x11_glib.cpp); these are its calls into the server
  *****************************************************************************/
 
-class QWlNotifier : public QSocketNotifier
+static void connection_lost()
 {
-public:
-    QWlNotifier( int fd ) : QSocketNotifier( fd, QSocketNotifier::Read ) {}
-    bool event( QEvent *e ) {
-	if ( e->type() != QEvent::SockAct )
-	    return QSocketNotifier::event( e );
-	if ( wl_display_dispatch( wl->display ) < 0 ) {
-	    qWarning( "Qt/Wayland: lost the connection to the compositor (%s)", strerror( errno ) );
-	    qApp->exit( 1 );
-	    return TRUE;
-	}
-	apply_configures();
-	return TRUE;
+    qWarning( "Qt/Wayland: lost the connection to the compositor (%s)", strerror( errno ) );
+    if ( qApp )
+	qApp->exit( 1 );
+}
+
+int qt_wl_server_fd()
+{
+    return wl ? wl_display_get_fd( wl->display ) : -1;
+}
+
+// The display fd is readable: read and dispatch.
+void qt_wl_read_events()
+{
+    if ( !wl )
+	return;
+    // -1: events are queued already (a roundtrip read them)
+    if ( wl_display_prepare_read( wl->display ) == 0 &&
+	 wl_display_read_events( wl->display ) < 0 ) {
+	connection_lost();
+	return;
     }
-};
-static QWlNotifier *notifier = 0;
+    if ( wl_display_dispatch_pending( wl->display ) < 0 ) {
+	connection_lost();
+	return;
+    }
+    apply_configures();
+}
 
 /*****************************************************************************
   The server's entry points
@@ -2016,7 +2028,6 @@ void QWSServer::closedown()
 {
     if ( !wl )
 	return;
-    delete notifier; notifier = 0;
     delete repeater; repeater = 0;
     wl_display_flush( wl->display );
     wl_display_disconnect( wl->display );
@@ -2029,8 +2040,7 @@ void QWSServer::processEventQueue()
 {
     if ( !wl )
 	return;
-    if ( !notifier && qApp ) {
-	notifier = new QWlNotifier( wl_display_get_fd( wl->display ) );
+    if ( !repeater && qApp ) {
 	repeater = new QWlRepeater;
 	if ( getenv( "QT_WAYLAND_DUMP" ) )
 	    new QWlDumpTimer;

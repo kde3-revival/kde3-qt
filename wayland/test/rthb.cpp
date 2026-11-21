@@ -35,6 +35,7 @@ static const struct { const char *script, *utf8; bool simple; } samples[] = {
 		    "office affluent fjord Yves T.V. L'Atelier P.J. Harvey, W. Va. AVATAR Kafka 'single' "
 		    "f.f. ff-ff ffi ffl #hash @at ~tilde ^caret _under | pipe \\ back ~$100.00 \xc2\xa9 "
 		    "\xc3\x86sop \xc5\x92uvre na\xc3\xafve r\xc3\xa9sum\xc3\xa9 \xc5\x81\xc3\xb3" "d\xc5\xba", TRUE },
+    { "times", "12:30 10:45:59 3x4 x 2*3 1.5 fi ffi ... --> <-- !== Wx: (12:00) [7:15]", TRUE },
     { "romanian", "Ştiinţă şi ţară: ăâîșț ĂÂÎȘȚ, „ghilimele” – liniuță", TRUE },
     { "polish", "Zażółć gęślą jaźń ĄĘŁŃÓŚŹŻ", TRUE },
     { "greek", "Ξεσκεπάζω την ψυχοφθόρα βδελυγμία", TRUE },
@@ -48,6 +49,7 @@ static const struct { const char *family; int px; } fonts[] = {
     { "Liberation Sans", 13 }, { "Liberation Serif", 16 }, { "Liberation Mono", 12 },
     { "Noto Sans", 11 }, { "Noto Sans", 20 }, { "DejaVu Sans", 13 },
     { "Cantarell", 15 }, { "DejaVu Sans Mono", 13 }, { "Liberation Sans", 17 },
+    { "Adwaita Sans", 14 }, { "Adwaita Mono", 13 },
 };
 
 int main( int argc, char **argv )

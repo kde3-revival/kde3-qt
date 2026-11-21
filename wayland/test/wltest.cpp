@@ -17,6 +17,9 @@
 #include <qslider.h>
 #include <qmessagebox.h>
 #include <qtimer.h>
+#include <qscrollbar.h>
+#include <qclipboard.h>
+#include <qtooltip.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "wltest.h"
@@ -60,6 +63,9 @@ Window::Window() : QMainWindow( 0, "wltest" )
     QPushButton *clear = new QPushButton( "C&lear", buttons, "clear" );
     popupButton = new QPushButton( "&Popup", buttons, "popup" );
     connect( add, SIGNAL(clicked()), this, SLOT(addItem()) );
+    add->installEventFilter( this );
+    QToolTip::add( add, QString::fromUtf8( "Adaugă textul în listă" ) );
+    connect( QApplication::clipboard(), SIGNAL(dataChanged()), this, SLOT(clipboardChanged()) );
     connect( clear, SIGNAL(clicked()), this, SLOT(clearList()) );
     connect( popupButton, SIGNAL(clicked()), this, SLOT(showPopup()) );
     edit_ = new QLineEdit( box, "edit" );
@@ -70,6 +76,13 @@ Window::Window() : QMainWindow( 0, "wltest" )
 			    "Uranus", "Neptun", 0 };
     for ( int i = 0; items[i]; i++ )
 	list->insertItem( QString::fromUtf8( items[i] ) );
+    // enough to scroll both ways
+    for ( int i = 1; i <= 40; i++ )
+	list->insertItem( QString( "Satelit %1" ).arg( i ) );
+    list->insertItem( QString::fromUtf8( "Planeta pitică Pluto, dincolo de Neptun, în centura Kuiper — "
+					 "un rând destul de lung ca să derulăm și pe orizontală" ) );
+    connect( list->verticalScrollBar(), SIGNAL(valueChanged(int)), this, SLOT(listScrolledV(int)) );
+    connect( list->horizontalScrollBar(), SIGNAL(valueChanged(int)), this, SLOT(listScrolledH(int)) );
     connect( list, SIGNAL(selected(const QString&)), this, SLOT(listSelected(const QString&)) );
     connect( list, SIGNAL(contextMenuRequested(QListBoxItem*,const QPoint&)),
 	     this, SLOT(contextMenu(QListBoxItem*,const QPoint&)) );
@@ -133,7 +146,54 @@ void Window::textChanged( const QString &t )
 
 void Window::listSelected( const QString &t ) { say( "LIST: " + t ); }
 void Window::comboActivated( const QString &t ) { say( "COMBO: " + t ); }
-void Window::sliderMoved( int v ) { statusBar()->message( QString( "Slider %1" ).arg( v ) ); }
+void Window::sliderMoved( int v )
+{
+    statusBar()->message( QString( "Slider %1" ).arg( v ) );
+    say( QString( "SLIDER: %1" ).arg( v ) );
+}
+
+void Window::listScrolledV( int v ) { say( QString( "SCROLL: v %1" ).arg( v ) ); }
+void Window::listScrolledH( int v ) { say( QString( "SCROLL: h %1" ).arg( v ) ); }
+
+void Window::clipboardChanged()
+{
+    say( "CLIPBOARD: " + QApplication::clipboard()->text() );
+}
+
+// Where the widgets are, for the test scripts: GEOM: name x y w h, in the
+// coordinates of the window's client area (frame: where it is in the surface)
+void Window::printGeometry()
+{
+    QRect f = frameGeometry(), g = geometry();
+    say( QString( "GEOM: frame %1 %2 %3 %4" ).arg( g.x() - f.x() ).arg( g.y() - f.y() )
+	 .arg( f.width() ).arg( f.height() ) );
+    const char *names[] = { "add", "clear", "popup", "edit", "list", "combo", "check", "slider", 0 };
+    for ( int i = 0; names[i]; i++ ) {
+	QWidget *w = (QWidget*)child( names[i], "QWidget" );
+	if ( !w ) continue;
+	QPoint p = w->mapTo( this, QPoint( 0, 0 ) );
+	say( QString( "GEOM: %1 %2 %3 %4 %5" ).arg( names[i] ).arg( p.x() ).arg( p.y() )
+	     .arg( w->width() ).arg( w->height() ) );
+    }
+    QPoint p = menuBar()->mapTo( this, QPoint( 0, 0 ) );
+    say( QString( "GEOM: menubar %1 %2 %3 %4" ).arg( p.x() ).arg( p.y() )
+	 .arg( menuBar()->width() ).arg( menuBar()->height() ) );
+}
+
+void Window::windowActivationChange( bool old )
+{
+    QMainWindow::windowActivationChange( old );
+    say( QString( "ACTIVE: %1" ).arg( isActiveWindow() ? 1 : 0 ) );
+}
+
+bool Window::eventFilter( QObject *o, QEvent *e )
+{
+    if ( o->inherits( "QPushButton" ) && e->type() == QEvent::Enter )
+	say( QString( "HOVER: %1 in" ).arg( o->name() ) );
+    else if ( o->inherits( "QPushButton" ) && e->type() == QEvent::Leave )
+	say( QString( "HOVER: %1 out" ).arg( o->name() ) );
+    return QMainWindow::eventFilter( o, e );
+}
 
 void Window::open()
 {
@@ -150,6 +210,7 @@ void Window::resizeEvent( QResizeEvent *e )
 {
     QMainWindow::resizeEvent( e );
     say( QString( "RESIZE: %1x%2" ).arg( width() ).arg( height() ) );
+    QTimer::singleShot( 0, this, SLOT(printGeometry()) );
 }
 
 int main( int argc, char **argv )

@@ -40,3 +40,4 @@ tools/qmutex_unix.cpp
 tools/qthreadstorage_unix.cpp
 tools/qwaitcondition_unix.cpp
 tools/qlibrary_unix.cpp
+kernel/qwsdecoration_wayland.cpp

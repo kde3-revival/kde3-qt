@@ -59,8 +59,9 @@ public:
 extern QWSServer *qwsServer;
 
 // Used by the QWS client code
-QGfx *qt_wl_widget_gfx( const QWidget *tlw, QPoint *origin );   // 0 if no buffer
-void qt_wl_flush();                     // commit what was painted; before the loop sleeps
+QGfx *qt_wl_widget_gfx( const QWidget *tlw, QPoint *origin, QSize *size );   // 0 if no buffer
+void qt_wl_flush();
+QRect qt_wl_backing_rect( const QWidget *tlw );   // the backing store, virtual screen coordinates                     // commit what was painted; before the loop sleeps
 void qt_wl_begin_move( QWidget *tlw );
 void qt_wl_begin_resize( QWidget *tlw, int qwsRegion );
 void qt_wl_minimize( QWidget *tlw );

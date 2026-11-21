@@ -31,6 +31,7 @@
 #include "qwsregionmanager_qws.h"
 #include "qwsproperty_qws.h"
 #include "qwsdecoration_qws.h"
+#include "qwsmanager_qws.h"
 #include "qgfx_qws.h"
 #include "qapplication.h"
 #include "qwidget.h"
@@ -42,10 +43,14 @@
 #include "qcursor.h"
 #include "qevent.h"
 #include "qimage.h"
+#include "qmime.h"
+#include "qstrlist.h"
 #include <signal.h>
 
 #include <wayland-client.h>
+#include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
@@ -58,6 +63,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+#include <poll.h>
+#include <locale.h>
 #include <linux/input-event-codes.h>
 
 extern void qt_client_enqueue( const QWSEvent * );
@@ -103,6 +110,7 @@ struct QWlWindow {
     int cfg_w, cfg_h;           // size the compositor asked for (0: ours)
     bool cfg_pending;           // a size to apply in the next loop round
     bool maximized, activated, resizing;
+    uint map_order;             // popups: the topmost grabbing one is the parent of the next
     QWlBuffer bufs[3];
     wl_callback *frame_cb;
     QString title;
@@ -111,7 +119,7 @@ struct QWlWindow {
 	toplevel( 0 ), xpopup( 0 ), deco( 0 ), parent( 0 ), mem( 0 ), mw( 0 ), mh( 0 ),
 	mapped( FALSE ), configured( FALSE ), dirty( FALSE ), frame_pending( FALSE ),
 	cfg_serial( 0 ), need_ack( FALSE ), cfg_w( 0 ), cfg_h( 0 ), cfg_pending( FALSE ),
-	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), frame_cb( 0 )
+	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 )
     { memset( bufs, 0, sizeof(bufs) ); }
 };
 
@@ -136,8 +144,16 @@ struct QWlDisplay {
     int buttons;                // Qt button state
     int mods;                   // Qt modifier state (ShiftButton...)
     uint ptr_serial, input_serial, enter_serial;
-    uint shape;                 // current cursor shape
+    uint grab_serial;           // last button or key press
+    uint shape;                 // current cursor shape (0: hidden)
+    wl_cursor_theme *ctheme;    // without cursor-shape-v1: the cursor theme
+    wl_surface *csurface;
     xkb_context *xkb;
+    xkb_compose_table *ctable;  // dead keys and the Compose key
+    xkb_compose_state *cstate;
+    uint swallowed[8];          // keys eaten by a compose sequence (no release)
+    wl_data_device_manager *ddm;
+    wl_data_device *ddev;
     xkb_keymap *keymap;
     xkb_state *xkbstate;
     int repeat_rate, repeat_delay;
@@ -178,7 +194,7 @@ public:
     void disconnect() { free( data ); data = 0; }
     void setMode( int, int, int ) {}
     void shutdownDevice() {}
-    bool supportsDepth( int dd ) const { return dd == 32; }
+    bool supportsDepth( int dd ) const { return dd == 1 || dd == 32; }   // 1: masks
     int pixmapDepth() const { return 32; }
 };
 
@@ -391,16 +407,22 @@ static QWlWindow *find_window( int id, bool create )
     return win;
 }
 
-static void resize_backing( QWlWindow *win, int w, int h )
+// The backing store follows the region: QWS keeps what is on the screen
+// where it is (it exposes only what is new), so the old content stays at
+// the same virtual screen position: shifted when the top-left moves
+static void resize_backing( QWlWindow *win, const QRect &nr )
 {
-    if ( w == win->mw && h == win->mh && win->mem )
+    QRect old = win->rect;
+    if ( nr.size() == QSize( win->mw, win->mh ) && nr.topLeft() == old.topLeft() && win->mem )
 	return;
+    int w = nr.width(), h = nr.height();
     uchar *mem = (uchar*)calloc( (size_t)w * h, 4 );
     if ( win->mem ) {
-	// keep what is there until it is painted again
-	int cw = QMIN( w, win->mw ), ch = QMIN( h, win->mh );
-	for ( int y = 0; y < ch; y++ )
-	    memcpy( mem + y*w*4, win->mem + y*win->mw*4, cw*4 );
+	QRect keep = QRect( old.topLeft(), QSize( win->mw, win->mh ) ) & nr;
+	for ( int y = keep.top(); y <= keep.bottom(); y++ )
+	    memcpy( mem + ( (y - nr.y())*w + keep.x() - nr.x() )*4,
+		    win->mem + ( (y - old.y())*win->mw + keep.x() - old.x() )*4,
+		    keep.width()*4 );
 	free( win->mem );
     }
     win->mem = mem;
@@ -409,10 +431,22 @@ static void resize_backing( QWlWindow *win, int w, int h )
     win->dirty = TRUE;
 }
 
-// The window a popup is placed in: the parent widget's top-level, else the
-// active popup, else the active window
+// The window a popup is placed in: the topmost grabbing popup (xdg-shell
+// wants nested grabs as a chain: a submenu is the child of its menu), else
+// the parent widget's top-level, else the active popup, else the active
+// window
 static QWlWindow *popup_parent( QWidget *w )
 {
+    QWlWindow *top = 0;
+    QIntDictIterator<QWlWindow> it( wl->windows );
+    for ( ; it.current(); ++it ) {
+	QWlWindow *c = it.current();
+	if ( c->mapped && c->popup && c->grab && c->id != (int)w->winId() &&
+	     ( !top || c->map_order > top->map_order ) )
+	    top = c;
+    }
+    if ( top )
+	return top;
     QWidget *p = 0;
     if ( w->parentWidget() )
 	p = w->parentWidget()->topLevelWidget();
@@ -454,8 +488,8 @@ static void map_window( QWlWindow *win, QWidget *w )
 	win->xpopup = xdg_surface_get_popup( win->xsurface, parent->xsurface, pos );
 	xdg_positioner_destroy( pos );
 	xdg_popup_add_listener( win->xpopup, &popup_listener, win );
-	if ( w->testWFlags( Qt::WType_Popup ) && wl->input_serial ) {
-	    xdg_popup_grab( win->xpopup, wl->seat, wl->input_serial );
+	if ( w->testWFlags( Qt::WType_Popup ) && wl->grab_serial ) {
+	    xdg_popup_grab( win->xpopup, wl->seat, wl->grab_serial );
 	    win->grab = TRUE;
 	}
 	WLDBG( "map popup %d at %d,%d rel %d,%d in %d", win->id, win->rect.x(),
@@ -490,6 +524,8 @@ static void map_window( QWlWindow *win, QWidget *w )
 	WLDBG( "map toplevel %d %dx%d", win->id, win->mw, win->mh );
     }
     wl_surface_commit( win->surface );     // no buffer: asks for the first configure
+    static uint map_counter = 0;
+    win->map_order = ++map_counter;
     win->mapped = TRUE;
     win->configured = FALSE;
     wl_display_flush( wl->display );
@@ -548,8 +584,9 @@ void QWSServer::request_region( int wid, QRegion region )
     }
     QRect br = region.boundingRect();
     bool moved = br.topLeft() != win->rect.topLeft();
+    WLDBG( "region %d: %d,%d %dx%d", wid, br.x(), br.y(), br.width(), br.height() );
+    resize_backing( win, br );
     win->rect = br;
-    resize_backing( win, br.width(), br.height() );
     rm->set( idx, region );
     rm->commit();
     if ( !win->mapped ) {
@@ -644,7 +681,7 @@ void QWSServer::setMaxWindowRect( const QRect & ) {}
   Painting
  *****************************************************************************/
 
-QGfx *qt_wl_widget_gfx( const QWidget *tlw, QPoint *origin )
+QGfx *qt_wl_widget_gfx( const QWidget *tlw, QPoint *origin, QSize *size )
 {
     if ( !wl )
 	return 0;
@@ -652,8 +689,17 @@ QGfx *qt_wl_widget_gfx( const QWidget *tlw, QPoint *origin )
     if ( !win || !win->mem )
 	return 0;
     *origin = win->rect.topLeft();
+    *size = QSize( win->mw, win->mh );
     win->dirty = TRUE;
     return qt_screen->createGfx( win->mem, win->mw, win->mh, 32, win->mw * 4 );
+}
+
+QRect qt_wl_backing_rect( const QWidget *tlw )
+{
+    QWlWindow *win = wl ? find_window( tlw->winId(), FALSE ) : 0;
+    if ( !win || !win->mem )
+	return QRect();
+    return QRect( win->rect.topLeft(), QSize( win->mw, win->mh ) );
 }
 
 static void commit_window( QWlWindow *win )
@@ -677,6 +723,21 @@ static void commit_window( QWlWindow *win )
     win->dirty = FALSE;
 }
 
+// The size of the frame QWSManager draws around a top-level, for its
+// current state (the decoration asks qt_wl_is_maximized)
+static void frame_size( QWlWindow *win, QWidget *w, int &fw, int &fh )
+{
+    fw = fh = 0;
+    if ( win->rect.size() == w->size() )
+	return;                 // no frame (popup, WStyle_Customize...)
+#ifndef QT_NO_QWS_MANAGER
+    QRect g = w->geometry();
+    QRect b = ( QApplication::qwsDecoration().region( w, g ) + QRegion( g ) ).boundingRect();
+    fw = b.width() - g.width();
+    fh = b.height() - g.height();
+#endif
+}
+
 // Apply the sizes the compositor asked for (outside any Wayland callback)
 static void apply_configures()
 {
@@ -689,9 +750,10 @@ static void apply_configures()
 	QWidget *w = QWidget::find( (WId)win->id );
 	if ( !w )
 	    continue;
-	// surface = widget + frame (QWSManager decoration)
-	int fw = win->rect.width() - w->width();
-	int fh = win->rect.height() - w->height();
+	// surface = widget + frame (QWSManager decoration); the frame of the
+	// new state (maximized: no border)
+	int fw = 0, fh = 0;
+	frame_size( win, w, fw, fh );
 	int nw = QMAX( win->cfg_w - fw, 1 ), nh = QMAX( win->cfg_h - fh, 1 );
 	WLDBG( "apply configure %d: widget %dx%d", win->id, nw, nh );
 	w->resize( nw, nh );
@@ -738,6 +800,10 @@ void qt_wl_flush()
 {
     if ( !wl )
 	return;
+    // events already read from the socket (by a roundtrip) wait in the
+    // queue: the socket notifier would not see them
+    if ( wl_display_dispatch_pending( wl->display ) > 0 )
+	apply_configures();
     if ( dump_requested ) {
 	dump_requested = 0;
 	dump_windows();
@@ -829,15 +895,88 @@ static uint shape_for( int qtshape )
     case Qt::ForbiddenCursor: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED;
     case Qt::WhatsThisCursor: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_HELP;
     case Qt::BusyCursor: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_PROGRESS;
+    case Qt::BlankCursor: return 0;
     default: return WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    }
+}
+
+// Cursor names of the freedesktop cursor spec (the cursor-shape-v1 names),
+// with the old X11 names for older themes
+static const char * const *cursor_names( uint shape )
+{
+    static const char * const dflt[] = { "default", "left_ptr", 0 };
+    static const char * const text[] = { "text", "xterm", 0 };
+    static const char * const pointer[] = { "pointer", "hand2", "hand1", 0 };
+    static const char * const wait[] = { "wait", "watch", 0 };
+    static const char * const progress[] = { "progress", "left_ptr_watch", "watch", 0 };
+    static const char * const cross[] = { "crosshair", "cross", 0 };
+    static const char * const ns[] = { "ns-resize", "sb_v_double_arrow", "v_double_arrow", 0 };
+    static const char * const ew[] = { "ew-resize", "sb_h_double_arrow", "h_double_arrow", 0 };
+    static const char * const nesw[] = { "nesw-resize", "fd_double_arrow", "bottom_left_corner", 0 };
+    static const char * const nwse[] = { "nwse-resize", "bd_double_arrow", "bottom_right_corner", 0 };
+    static const char * const move[] = { "move", "fleur", 0 };
+    static const char * const row[] = { "row-resize", "sb_v_double_arrow", 0 };
+    static const char * const col[] = { "col-resize", "sb_h_double_arrow", 0 };
+    static const char * const no[] = { "not-allowed", "crossed_circle", 0 };
+    static const char * const help[] = { "help", "question_arrow", 0 };
+    switch ( shape ) {
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT: return text;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER: return pointer;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_WAIT: return wait;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_PROGRESS: return progress;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_CROSSHAIR: return cross;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NS_RESIZE: return ns;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_EW_RESIZE: return ew;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NESW_RESIZE: return nesw;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NWSE_RESIZE: return nwse;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE: return move;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_ROW_RESIZE: return row;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_COL_RESIZE: return col;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_NOT_ALLOWED: return no;
+    case WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_HELP: return help;
+    default: return dflt;
     }
 }
 
 static void set_shape( uint shape )
 {
     wl->shape = shape;
-    if ( wl->shapedev && wl->enter_serial )
+    if ( !wl->pointer || !wl->enter_serial )
+	return;
+    if ( !shape ) {
+	wl_pointer_set_cursor( wl->pointer, wl->enter_serial, 0, 0, 0 );   // hidden
+	return;
+    }
+    if ( wl->shapedev ) {
 	wp_cursor_shape_device_v1_set_shape( wl->shapedev, wl->enter_serial, shape );
+	return;
+    }
+    // no cursor-shape-v1: an image of the cursor theme ($XCURSOR_THEME,
+    // $XCURSOR_SIZE) on a surface of our own
+    if ( !wl->ctheme ) {
+	const char *size = getenv( "XCURSOR_SIZE" );
+	int sz = size && atoi( size ) > 0 ? atoi( size ) : 24;
+	wl->ctheme = wl_cursor_theme_load( getenv( "XCURSOR_THEME" ), sz * wl->out_scale, wl->shm );
+	if ( !wl->ctheme )
+	    return;
+	wl->csurface = wl_compositor_create_surface( wl->compositor );
+    }
+    wl_cursor *c = 0;
+    for ( const char * const *n = cursor_names( shape ); *n && !c; n++ )
+	c = wl_cursor_theme_get_cursor( wl->ctheme, *n );
+    if ( !c || !c->image_count )
+	return;
+    wl_cursor_image *img = c->images[0];
+    wl_buffer *buf = wl_cursor_image_get_buffer( img );
+    if ( !buf )
+	return;
+    int sc = wl->out_scale > 0 ? wl->out_scale : 1;
+    wl_pointer_set_cursor( wl->pointer, wl->enter_serial, wl->csurface,
+			   img->hotspot_x / sc, img->hotspot_y / sc );
+    wl_surface_set_buffer_scale( wl->csurface, sc );
+    wl_surface_attach( wl->csurface, buf, 0, 0 );
+    wl_surface_damage_buffer( wl->csurface, 0, 0, img->width, img->height );
+    wl_surface_commit( wl->csurface );
 }
 
 /*****************************************************************************
@@ -865,12 +1004,9 @@ static void pointer_enter( void *, wl_pointer *, uint32_t serial, wl_surface *s,
     wl->ptrwin = s ? (QWlWindow*)wl_surface_get_user_data( s ) : 0;
     wl->px = wl_fixed_to_double( x );
     wl->py = wl_fixed_to_double( y );
-    set_shape( wl->shape ? wl->shape : (uint)WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT );
+    WLDBG( "enter %d at %.1f,%.1f", wl->ptrwin ? wl->ptrwin->id : 0, wl->px, wl->py );
+    set_shape( wl->shape );
     send_mouse( wl->ptrwin );
-}
-static void pointer_leave( void *, wl_pointer *, uint32_t, wl_surface * )
-{
-    wl->ptrwin = 0;
 }
 static void pointer_motion( void *, wl_pointer *, uint32_t, wl_fixed_t x, wl_fixed_t y )
 {
@@ -886,55 +1022,161 @@ static void pointer_button( void *, wl_pointer *, uint32_t serial, uint32_t,
 	    button == BTN_MIDDLE ? Qt::MidButton : 0;
     if ( !b )
 	return;
-    wl->ptr_serial = serial;
+    wl->ptr_serial = wl->input_serial = serial;
     if ( state == WL_POINTER_BUTTON_STATE_PRESSED ) {
+	// popup grabs need the serial of the press (mutter: the implicit
+	// grab's serial), not of a later enter or release
+	wl->grab_serial = serial;
 	wl->buttons |= b;
-	wl->input_serial = serial;
     } else {
 	wl->buttons &= ~b;
     }
     send_mouse( wl->ptrwin );
 }
 
+// Run a function outside the Wayland listeners (they must not re-enter
+// the display), from the event loop
+class QWlDeferred : public QObject
+{
+public:
+    QWlDeferred( void (*f)() ) : fn( f ) { startTimer( 0 ); }
+protected:
+    void timerEvent( QTimerEvent * ) { fn(); delete this; }
+private:
+    void (*fn)();
+};
+
+extern void qt_wl_pointer_left();       // qapplication_qws.cpp: Leave to the widget
+
+static void pointer_leave( void *, wl_pointer *, uint32_t, wl_surface *s )
+{
+    QWlWindow *win = s ? (QWlWindow*)wl_surface_get_user_data( s ) : 0;
+    WLDBG( "leave %d", win ? win->id : 0 );
+    if ( win && win == wl->ptrwin ) {
+	wl->ptrwin = 0;
+	if ( !wl->buttons )
+	    new QWlDeferred( qt_wl_pointer_left );
+    }
+}
+
+extern bool qt_wl_wheel( QWidget *, const QPoint &, int, int, int );   // qapplication_qws.cpp
+
+// QWS has no wheel event: a QWheelEvent goes to the widget under the
+// pointer directly (outside the listener), as on X11
 class QWlWheel : public QObject
 {
 public:
-    QWlWheel( int i, const QPoint &g, int d, int s ) : id( i ), gp( g ), delta( d ), state( s )
-    { startTimer( 0 ); }
-    int id; QPoint gp; int delta, state;
+    QWlWheel( int i, const QPoint &g, int d, int s, Qt::Orientation o )
+	: id( i ), gp( g ), delta( d ), state( s ), orient( o ) { startTimer( 0 ); }
+    int id; QPoint gp; int delta, state; Qt::Orientation orient;
 protected:
     void timerEvent( QTimerEvent * ) {
 	QWidget *tlw = QWidget::find( (WId)id );
+	QWidget *modal = QApplication::activeModalWidget();
+	QWidget *popup = QApplication::activePopupWidget();
+	if ( tlw && popup && tlw != popup )
+	    tlw = 0;            // a popup is open: the rest of the application waits
+	else if ( tlw && modal && !popup && tlw != modal )
+	    tlw = 0;            // blocked by a modal dialog
 	QWidget *w = tlw ? tlw->childAt( tlw->mapFromGlobal( gp ), TRUE ) : 0;
 	if ( !w ) w = tlw;
-	while ( w ) {
-	    QWheelEvent e( w->mapFromGlobal( gp ), gp, delta, state );
-	    QApplication::sendEvent( w, &e );
-	    if ( e.isAccepted() || w->isTopLevel() )
-		break;
-	    w = w->parentWidget();
-	}
+	bool taken = w && qt_wl_wheel( w, gp, delta, state, orient );
+	WLDBG( "wheel to %s: %s", w ? w->className() : "-", taken ? "taken" : "ignored" );
 	delete this;
     }
 };
 
-static void pointer_axis( void *, wl_pointer *, uint32_t, uint32_t axis, wl_fixed_t value )
+// Scrolling arrives in parts between two wl_pointer.frame events: a wheel
+// gives value120 (120 per notch, less with high resolution wheels), a
+// touchpad (finger) or a trackpoint (continuous) gives pixels.  Qt 3
+// counts 120 per notch, 3 lines of about 16 pixels: 2.5 per pixel.
+static struct {
+    double value[2];
+    int value120[2];
+    bool has120[2], stop[2];
+    uint source;
+    double acc[2];
+} wl_axis;
+static uint wl_seat_version = 0;
+
+static void deliver_wheel( int delta, int axis )
 {
-    // QWS has no wheel event: deliver a QWheelEvent to the widget under
-    // the pointer directly (outside the listener)
-    if ( !wl->ptrwin || axis != WL_POINTER_AXIS_VERTICAL_SCROLL )
+    if ( !wl->ptrwin || !delta )
 	return;
     QPoint gp( wl->ptrwin->rect.x() + (int)wl->px, wl->ptrwin->rect.y() + (int)wl->py );
-    int delta = wl_fixed_to_double( value ) > 0 ? -120 : 120;
-    new QWlWheel( wl->ptrwin->id, gp, delta, wl->buttons | wl->mods );
+    WLDBG( "wheel %d %s", delta, axis ? "horizontal" : "vertical" );
+    new QWlWheel( wl->ptrwin->id, gp, delta, wl->buttons | wl->mods,
+		  axis ? Qt::Horizontal : Qt::Vertical );
 }
-static void pointer_frame( void *, wl_pointer * ) {}
-static void pointer_axis_source( void *, wl_pointer *, uint32_t ) {}
-static void pointer_axis_stop( void *, wl_pointer *, uint32_t, uint32_t ) {}
-static void pointer_axis_discrete( void *, wl_pointer *, uint32_t, int32_t ) {}
+
+static void axis_flush()
+{
+    for ( int a = 0; a < 2; a++ ) {
+	if ( wl_axis.has120[a] ) {
+	    deliver_wheel( -wl_axis.value120[a], a );
+	} else if ( wl_axis.value[a] != 0 ) {
+	    if ( wl_axis.source == WL_POINTER_AXIS_SOURCE_WHEEL ||
+		 wl_axis.source == WL_POINTER_AXIS_SOURCE_WHEEL_TILT ) {
+		// a wheel without discrete steps (old seat): 10 per notch
+		deliver_wheel( (int)( -wl_axis.value[a] * 12 ), a );
+	    } else {
+		wl_axis.acc[a] -= wl_axis.value[a] * 2.5;
+		if ( QABS( wl_axis.acc[a] ) >= 24 ) {
+		    int d = (int)wl_axis.acc[a];
+		    wl_axis.acc[a] -= d;
+		    deliver_wheel( d, a );
+		}
+	    }
+	}
+	if ( wl_axis.stop[a] )
+	    wl_axis.acc[a] = 0;
+	wl_axis.value[a] = 0;
+	wl_axis.value120[a] = 0;
+	wl_axis.has120[a] = wl_axis.stop[a] = FALSE;
+    }
+    wl_axis.source = WL_POINTER_AXIS_SOURCE_WHEEL;
+}
+
+static void pointer_axis( void *, wl_pointer *, uint32_t, uint32_t axis, wl_fixed_t value )
+{
+    if ( axis > 1 )
+	return;
+    wl_axis.value[axis] += wl_fixed_to_double( value );
+    if ( wl_seat_version < 5 )
+	axis_flush();           // no frames: every event stands alone
+}
+static void pointer_frame( void *, wl_pointer * )
+{
+    axis_flush();
+}
+static void pointer_axis_source( void *, wl_pointer *, uint32_t source )
+{
+    wl_axis.source = source;
+}
+static void pointer_axis_stop( void *, wl_pointer *, uint32_t, uint32_t axis )
+{
+    if ( axis <= 1 )
+	wl_axis.stop[axis] = TRUE;
+}
+static void pointer_axis_discrete( void *, wl_pointer *, uint32_t axis, int32_t discrete )
+{
+    if ( axis > 1 )
+	return;
+    wl_axis.value120[axis] += discrete * 120;
+    wl_axis.has120[axis] = TRUE;
+}
+static void pointer_axis_value120( void *, wl_pointer *, uint32_t axis, int32_t v120 )
+{
+    if ( axis > 1 )
+	return;
+    wl_axis.value120[axis] += v120;
+    wl_axis.has120[axis] = TRUE;
+}
+static void pointer_axis_direction( void *, wl_pointer *, uint32_t, uint32_t ) {}
 static const wl_pointer_listener pointer_listener = {
     pointer_enter, pointer_leave, pointer_motion, pointer_button, pointer_axis,
-    pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete
+    pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete,
+    pointer_axis_value120, pointer_axis_direction
 };
 
 /*****************************************************************************
@@ -983,6 +1225,22 @@ static int qt_key_for( xkb_keysym_t sym, uint unicode )
     return Qt::Key_unknown;
 }
 
+static bool swallowed( uint32_t key, bool take )
+{
+    for ( int i = 0; i < 8; i++ )
+	if ( wl->swallowed[i] == key + 1 ) {
+	    if ( take ) wl->swallowed[i] = 0;
+	    return TRUE;
+	}
+    return FALSE;
+}
+
+static void swallow( uint32_t key )
+{
+    for ( int i = 0; i < 8; i++ )
+	if ( !wl->swallowed[i] ) { wl->swallowed[i] = key + 1; return; }
+}
+
 static void send_key( uint32_t key, bool press, bool repeat )
 {
     if ( !wl->xkbstate || !wl->keywin )
@@ -990,6 +1248,33 @@ static void send_key( uint32_t key, bool press, bool repeat )
     xkb_keycode_t kc = key + 8;
     xkb_keysym_t sym = xkb_state_key_get_one_sym( wl->xkbstate, kc );
     uint unicode = xkb_state_key_get_utf32( wl->xkbstate, kc );
+    if ( !press && swallowed( key, TRUE ) )
+	return;                 // its press went into a compose sequence
+    if ( press && !repeat && wl->cstate &&
+	 xkb_compose_state_feed( wl->cstate, sym ) == XKB_COMPOSE_FEED_ACCEPTED ) {
+	switch ( xkb_compose_state_get_status( wl->cstate ) ) {
+	case XKB_COMPOSE_COMPOSING:
+	    WLDBG( "key %u sym 0x%x: composing", key, sym );
+	    swallow( key );
+	    return;
+	case XKB_COMPOSE_CANCELLED:
+	    xkb_compose_state_reset( wl->cstate );
+	    swallow( key );
+	    return;
+	case XKB_COMPOSE_COMPOSED: {
+	    char buf[16];
+	    xkb_compose_state_get_utf8( wl->cstate, buf, sizeof(buf) );
+	    QString t = QString::fromUtf8( buf );
+	    sym = xkb_compose_state_get_one_sym( wl->cstate );
+	    unicode = t.length() ? t[0].unicode() : 0;
+	    xkb_compose_state_reset( wl->cstate );
+	    WLDBG( "composed u+%04x", unicode );
+	    break;
+	}
+	default:
+	    break;
+	}
+    }
     if ( unicode > 0xffff ) unicode = 0;      // QWS key events carry UCS-2
     if ( (wl->mods & Qt::ControlButton) && unicode < 0x20 ) {
 	// Ctrl+letter: Qt wants the letter (shortcuts), xkb gives the control code
@@ -1045,6 +1330,17 @@ static void keyboard_keymap( void *, wl_keyboard *, uint32_t format, int32_t fd,
     if ( wl->keymap ) xkb_keymap_unref( wl->keymap );
     wl->keymap = km;
     wl->xkbstate = xkb_state_new( km );
+    if ( !wl->ctable ) {
+	// the compose table of the locale (~/.XCompose, $XCOMPOSEFILE too)
+	const char *loc = getenv( "LC_ALL" );
+	if ( !loc || !*loc ) loc = getenv( "LC_CTYPE" );
+	if ( !loc || !*loc ) loc = getenv( "LANG" );
+	if ( !loc || !*loc || !strcmp( loc, "C" ) || !strcmp( loc, "POSIX" ) )
+	    loc = "en_US.UTF-8";
+	wl->ctable = xkb_compose_table_new_from_locale( wl->xkb, loc, XKB_COMPOSE_COMPILE_NO_FLAGS );
+	if ( wl->ctable )
+	    wl->cstate = xkb_compose_state_new( wl->ctable, XKB_COMPOSE_STATE_NO_FLAGS );
+    }
 }
 
 static void send_focus( QWlWindow *win, bool get )
@@ -1070,6 +1366,9 @@ static void keyboard_enter( void *, wl_keyboard *, uint32_t serial, wl_surface *
 static void keyboard_leave( void *, wl_keyboard *, uint32_t, wl_surface *s )
 {
     QWlWindow *win = s ? (QWlWindow*)wl_surface_get_user_data( s ) : 0;
+    if ( wl->cstate )
+	xkb_compose_state_reset( wl->cstate );
+    memset( wl->swallowed, 0, sizeof(wl->swallowed) );
     wl->repeat_key = 0;
     if ( repeater ) repeater->stop();
     if ( win && !win->popup ) {
@@ -1083,7 +1382,7 @@ static void keyboard_key( void *, wl_keyboard *, uint32_t serial, uint32_t, uint
 {
     bool press = state == WL_KEYBOARD_KEY_STATE_PRESSED;
     if ( press )
-	wl->input_serial = serial;
+	wl->input_serial = wl->grab_serial = serial;
     send_key( key, press, FALSE );
     if ( press && wl->keymap && xkb_keymap_key_repeats( wl->keymap, key + 8 ) &&
 	 wl->repeat_rate > 0 && repeater ) {
@@ -1122,6 +1421,232 @@ static const wl_keyboard_listener keyboard_listener = {
 };
 
 /*****************************************************************************
+  Clipboard (wl_data_device)
+
+  Copy: QClipboard::setData keeps the QMimeSource (qclipboard_qws.cpp) and
+  calls qt_wl_clipboard_set, which offers its formats in a wl_data_source
+  (text also under the usual X11 names); the compositor asks for the data
+  with wl_data_source.send.  Paste: the offer of the current selection
+  (wl_data_device.selection) is a QMimeSource whose encodedData() reads the
+  pipe from the other client.  While we own the selection QClipboard
+  answers from its own source, never through the compositor.
+ *****************************************************************************/
+
+extern QMimeSource *qt_clipboard_source();      // qclipboard_qws.cpp
+extern void qt_clipboard_lost();
+extern void qt_clipboard_changed();
+
+static wl_data_source *wl_source = 0;          // what we offer
+static wl_data_offer *wl_selection = 0;         // what we can paste
+static QStrList *wl_selection_mimes = 0;
+static QStrList *wl_new_mimes = 0;              // types of the offer being announced
+
+static const char *text_aliases[] = { "text/plain;charset=utf-8", "UTF8_STRING",
+				      "text/plain", "TEXT", "STRING", 0 };
+
+static QCString qt_format_for( const char *mime )
+{
+    QCString m( mime );
+    if ( m == "UTF8_STRING" || m.lower() == "text/plain;charset=utf-8" )
+	return "text/plain;charset=UTF-8";
+    if ( m == "TEXT" || m == "STRING" )
+	return "text/plain";
+    return m;
+}
+
+static void source_target( void *, wl_data_source *, const char * ) {}
+static void source_send( void *, wl_data_source *, const char *mime, int32_t fd )
+{
+    QMimeSource *src = qt_clipboard_source();
+    QByteArray data;
+    if ( src ) {
+	QCString f = qt_format_for( mime );
+	data = src->encodedData( f );
+	if ( data.isEmpty() && f.left( 10 ) == "text/plain" )
+	    data = src->encodedData( "text/plain" );
+    }
+    WLDBG( "clipboard: send %s, %d bytes", mime, data.size() );
+    // the reader is another client: blocking writes are fine
+    fcntl( fd, F_SETFL, fcntl( fd, F_GETFL ) & ~O_NONBLOCK );
+    uint done = 0;
+    while ( done < data.size() ) {
+	ssize_t n = write( fd, data.data() + done, data.size() - done );
+	if ( n < 0 && errno == EINTR )
+	    continue;
+	if ( n <= 0 )
+	    break;
+	done += n;
+    }
+    close( fd );
+}
+static void source_cancelled( void *, wl_data_source *src )
+{
+    WLDBG( "clipboard: lost" );
+    wl_data_source_destroy( src );
+    if ( src == wl_source ) {
+	wl_source = 0;
+	new QWlDeferred( qt_clipboard_lost );
+    }
+}
+static void source_dnd_drop( void *, wl_data_source * ) {}
+static void source_dnd_finished( void *, wl_data_source * ) {}
+static void source_action( void *, wl_data_source *, uint32_t ) {}
+static const wl_data_source_listener source_listener = {
+    source_target, source_send, source_cancelled, source_dnd_drop, source_dnd_finished,
+    source_action
+};
+
+void qt_wl_clipboard_set( QMimeSource *src )
+{
+    if ( !wl || !wl->ddev )
+	return;
+    if ( wl_source ) {
+	wl_data_source_destroy( wl_source );
+	wl_source = 0;
+    }
+    if ( src ) {
+	wl_source = wl_data_device_manager_create_data_source( wl->ddm );
+	wl_data_source_add_listener( wl_source, &source_listener, 0 );
+	bool text = FALSE;
+	const char *f;
+	for ( int i = 0; ( f = src->format( i ) ); i++ ) {
+	    if ( !qstrnicmp( f, "text/plain", 10 ) )
+		text = TRUE;
+	    else
+		wl_data_source_offer( wl_source, f );
+	}
+	if ( text )
+	    for ( int i = 0; text_aliases[i]; i++ )
+		wl_data_source_offer( wl_source, text_aliases[i] );
+    }
+    // a null source clears the selection
+    wl_data_device_set_selection( wl->ddev, wl_source, wl->input_serial );
+    wl_display_flush( wl->display );
+    WLDBG( "clipboard: set (serial %u)", wl->input_serial );
+}
+
+bool qt_wl_clipboard_owned()
+{
+    return wl_source != 0;
+}
+
+// The selection of another client as a QMimeSource
+class QWlOfferSource : public QMimeSource
+{
+public:
+    const char *format( int i ) const {
+	if ( !wl_selection || !wl_selection_mimes || i < 0 ||
+	     i >= (int)wl_selection_mimes->count() )
+	    return 0;
+	return wl_selection_mimes->at( i );
+    }
+    QByteArray encodedData( const char *fmt ) const {
+	QByteArray res;
+	if ( !wl_selection || !wl_selection_mimes )
+	    return res;
+	// the offered type: as asked, or a text alias of it
+	const char *mime = 0;
+	for ( const char *m = wl_selection_mimes->first(); m && !mime;
+	      m = wl_selection_mimes->next() )
+	    if ( !qstricmp( m, fmt ) )
+		mime = m;
+	if ( !mime && !qstrnicmp( fmt, "text/plain", 10 ) ) {
+	    bool utf8 = QCString( fmt ).lower().contains( "utf-8" ) || !qstricmp( fmt, "text/plain" );
+	    for ( int i = 0; text_aliases[i] && !mime; i++ )
+		if ( utf8 || i >= 2 )
+		    for ( const char *m = wl_selection_mimes->first(); m && !mime;
+			  m = wl_selection_mimes->next() )
+			if ( !qstricmp( m, text_aliases[i] ) )
+			    mime = m;
+	}
+	if ( !mime )
+	    return res;
+	int p[2];
+	if ( pipe2( p, O_CLOEXEC ) < 0 )
+	    return res;
+	wl_data_offer_receive( wl_selection, mime, p[1] );
+	close( p[1] );
+	wl_display_flush( wl->display );
+	char buf[4096];
+	for ( ;; ) {
+	    pollfd pfd = { p[0], POLLIN, 0 };
+	    int r = poll( &pfd, 1, 2000 );
+	    if ( r < 0 && errno == EINTR )
+		continue;
+	    if ( r <= 0 )
+		break;          // the other client does not answer
+	    ssize_t n = read( p[0], buf, sizeof(buf) );
+	    if ( n < 0 && errno == EINTR )
+		continue;
+	    if ( n <= 0 )
+		break;
+	    uint old = res.size();
+	    res.resize( old + n );
+	    memcpy( res.data() + old, buf, n );
+	}
+	close( p[0] );
+	WLDBG( "clipboard: received %s, %d bytes", mime, res.size() );
+	return res;
+    }
+};
+static QWlOfferSource *wl_offer_source = 0;
+
+QMimeSource *qt_wl_clipboard_offer()
+{
+    if ( !wl_selection )
+	return 0;
+    if ( !wl_offer_source )
+	wl_offer_source = new QWlOfferSource;
+    return wl_offer_source;
+}
+
+static void offer_offer( void *, wl_data_offer *, const char *mime )
+{
+    if ( wl_new_mimes )
+	wl_new_mimes->append( mime );
+}
+static void offer_source_actions( void *, wl_data_offer *, uint32_t ) {}
+static void offer_action( void *, wl_data_offer *, uint32_t ) {}
+static const wl_data_offer_listener offer_listener = {
+    offer_offer, offer_source_actions, offer_action
+};
+
+static void ddev_data_offer( void *, wl_data_device *, wl_data_offer *offer )
+{
+    // a new offer; its types follow, then selection (or a drag) names it
+    delete wl_new_mimes;
+    wl_new_mimes = new QStrList( TRUE );
+    wl_data_offer_add_listener( offer, &offer_listener, 0 );
+}
+static void ddev_enter( void *, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t,
+			wl_fixed_t, wl_data_offer *offer )
+{
+    if ( offer )
+	wl_data_offer_destroy( offer );     // drag and drop: not yet
+}
+static void ddev_leave( void *, wl_data_device * ) {}
+static void ddev_motion( void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t ) {}
+static void ddev_drop( void *, wl_data_device * ) {}
+static void ddev_selection( void *, wl_data_device *, wl_data_offer *offer )
+{
+    if ( wl_selection )
+	wl_data_offer_destroy( wl_selection );
+    wl_selection = offer;
+    delete wl_selection_mimes;
+    wl_selection_mimes = offer ? wl_new_mimes : 0;
+    if ( offer )
+	wl_new_mimes = 0;
+    WLDBG( "clipboard: selection %p, %d types%s", (void*)offer,
+	   wl_selection_mimes ? (int)wl_selection_mimes->count() : 0,
+	   wl_source ? " (ours)" : "" );
+    if ( !wl_source )
+	new QWlDeferred( qt_clipboard_changed );
+}
+static const wl_data_device_listener ddev_listener = {
+    ddev_data_offer, ddev_enter, ddev_leave, ddev_motion, ddev_drop, ddev_selection
+};
+
+/*****************************************************************************
   Seat, output, registry
  *****************************************************************************/
 
@@ -1132,6 +1657,10 @@ static void seat_caps( void *, wl_seat *seat, uint32_t caps )
 	wl_pointer_add_listener( wl->pointer, &pointer_listener, 0 );
 	if ( wl->cursormgr )
 	    wl->shapedev = wp_cursor_shape_manager_v1_get_pointer( wl->cursormgr, wl->pointer );
+    }
+    if ( wl->ddm && !wl->ddev ) {
+	wl->ddev = wl_data_device_manager_get_data_device( wl->ddm, seat );
+	wl_data_device_add_listener( wl->ddev, &ddev_listener, 0 );
     }
     if ( (caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->keyboard ) {
 	wl->keyboard = wl_seat_get_keyboard( seat );
@@ -1169,15 +1698,19 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
 	wl->wmbase = (xdg_wm_base*)wl_registry_bind( reg, name, &xdg_wm_base_interface, QMIN( version, 2u ) );
 	xdg_wm_base_add_listener( wl->wmbase, &wm_base_listener, 0 );
     } else if ( !strcmp( iface, wl_seat_interface.name ) && !wl->seat ) {
-	wl->seat = (wl_seat*)wl_registry_bind( reg, name, &wl_seat_interface, QMIN( version, 5u ) );
+	wl_seat_version = QMIN( version, 8u );     // 8: axis_value120
+	wl->seat = (wl_seat*)wl_registry_bind( reg, name, &wl_seat_interface, wl_seat_version );
 	wl_seat_add_listener( wl->seat, &seat_listener, 0 );
     } else if ( !strcmp( iface, wl_output_interface.name ) && !wl->output ) {
 	wl->output = (wl_output*)wl_registry_bind( reg, name, &wl_output_interface, QMIN( version, 4u ) );
 	wl_output_add_listener( wl->output, &output_listener, 0 );
     } else if ( !strcmp( iface, zxdg_decoration_manager_v1_interface.name ) )
 	wl->decomgr = (zxdg_decoration_manager_v1*)wl_registry_bind( reg, name, &zxdg_decoration_manager_v1_interface, 1 );
-    else if ( !strcmp( iface, wp_cursor_shape_manager_v1_interface.name ) )
+    else if ( !strcmp( iface, wp_cursor_shape_manager_v1_interface.name ) &&
+	      !getenv( "QT_WAYLAND_NO_CURSOR_SHAPE" ) )
 	wl->cursormgr = (wp_cursor_shape_manager_v1*)wl_registry_bind( reg, name, &wp_cursor_shape_manager_v1_interface, 1 );
+    else if ( !strcmp( iface, wl_data_device_manager_interface.name ) )
+	wl->ddm = (wl_data_device_manager*)wl_registry_bind( reg, name, &wl_data_device_manager_interface, QMIN( version, 3u ) );
 }
 static void registry_remove( void *, wl_registry *, uint32_t ) {}
 static const wl_registry_listener registry_listener = { registry_global, registry_remove };
@@ -1225,9 +1758,11 @@ void QWSServer::startup( int )
     wl->pointer = 0; wl->keyboard = 0; wl->decomgr = 0; wl->cursormgr = 0; wl->shapedev = 0;
     wl->output = 0; wl->out_w = 1920; wl->out_h = 1080; wl->out_scale = 1;
     wl->ptrwin = wl->keywin = 0; wl->px = wl->py = 0; wl->buttons = wl->mods = 0;
-    wl->ptr_serial = wl->input_serial = wl->enter_serial = 0; wl->shape = 0;
+    wl->ptr_serial = wl->input_serial = wl->enter_serial = wl->grab_serial = 0;
+    wl->shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT; wl->ctheme = 0; wl->csurface = 0;
+    wl->ddm = 0; wl->ddev = 0; memset( wl->swallowed, 0, sizeof(wl->swallowed) );
     wl->xkb = xkb_context_new( XKB_CONTEXT_NO_FLAGS );
-    wl->keymap = 0; wl->xkbstate = 0; wl->repeat_rate = 25; wl->repeat_delay = 600;
+    wl->keymap = 0; wl->xkbstate = 0; wl->ctable = 0; wl->cstate = 0; wl->repeat_rate = 25; wl->repeat_delay = 600;
     wl->repeat_key = 0; wl->next_id = 1;
     wl->infos.setAutoDelete( TRUE );
     wl->registry = wl_display_get_registry( wl->display );

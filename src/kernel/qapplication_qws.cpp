@@ -272,6 +272,22 @@ WId qt_last_cursor = 0xffffffff;  // Was -1, but WIds are unsigned
 
 extern bool qt_tryAccelEvent( QWidget*, QKeyEvent* ); // def in qaccel.cpp
 
+#ifdef QT_WAYLAND
+// The pointer left our surfaces (wl_pointer.leave): the widget it was in
+// gets its Leave, and the cursor is set again when it comes back
+void qt_wl_pointer_left()
+{
+    if ( !mouseInWidget || QWidget::mouseGrabber() || qt_button_down )
+	return;
+    if ( *mouseInWidget ) {
+	QEvent leave( QEvent::Leave );
+	QApplication::sendEvent( *mouseInWidget, &leave );
+	(*mouseInWidget) = 0;
+    }
+    qt_last_cursor = 0xffffffff;
+}
+#endif
+
 class QWSMouseEvent;
 class QWSKeyEvent;
 
@@ -286,7 +302,11 @@ public:
     bool translateKeyEvent( const QWSKeyEvent *, bool grab );
     bool translateRegionModifiedEvent( const QWSRegionModifiedEvent * );
 #ifndef QT_NO_WHEELEVENT
+#ifdef QT_WAYLAND
+    bool translateWheelEvent( int global_x, int global_y, int delta, int state, Orientation );
+#else
     bool translateWheelEvent( int global_x, int global_y, int delta, int state );
+#endif
 #endif
     void repaintHierarchy(QRegion r, bool post);
     void repaintDecoration(QRegion r, bool post);
@@ -300,6 +320,41 @@ public:
 	return !isMaximized() && !isFullScreen();
     }
 };
+
+#if defined(QT_WAYLAND) && !defined(QT_NO_WHEELEVENT)
+// wl_pointer axis: as on X11, to the widget under the pointer (w), up its
+// parents (QApplication::notify), then to the focus widget
+bool QETWidget::translateWheelEvent( int global_x, int global_y, int delta, int state,
+				     Orientation orient )
+{
+    {
+	QWidget* popup = qApp->activePopupWidget();
+	if ( popup && topLevelWidget() != popup )
+	    popup->close();
+	QWheelEvent e( mapFromGlobal(QPoint( global_x, global_y)),
+		       QPoint(global_x, global_y), delta, state, orient );
+	if ( QApplication::sendSpontaneousEvent( this, &e ) )
+	    return TRUE;
+    }
+    QWidget *w = this;
+    if ( w != qApp->focusWidget() && ( w = qApp->focusWidget() ) ) {
+	QWidget* popup = qApp->activePopupWidget();
+	if ( popup && w != popup )
+	    popup->hide();
+	QWheelEvent e( mapFromGlobal(QPoint( global_x, global_y)),
+		       QPoint(global_x, global_y), delta, state, orient );
+	if ( QApplication::sendSpontaneousEvent( w, &e ) )
+	    return TRUE;
+    }
+    return FALSE;
+}
+
+bool qt_wl_wheel( QWidget *w, const QPoint &gp, int delta, int state, int orient )
+{
+    return ((QETWidget*)w)->translateWheelEvent( gp.x(), gp.y(), delta, state,
+						 (Qt::Orientation)orient );
+}
+#endif
 
 // Single-process stuff. This should maybe move into qwindowsystem_qws.cpp
 
@@ -3045,6 +3100,17 @@ int QApplication::doubleClickInterval()
 #ifndef QT_NO_WHEELEVENT
 // Need to add some sort of implementation here?
 
+#ifdef QT_WAYLAND
+void QApplication::setWheelScrollLines( int n )
+{
+    wheel_scroll_lines = n;
+}
+
+int QApplication::wheelScrollLines()
+{
+    return wheel_scroll_lines;
+}
+#else
 void QApplication::setWheelScrollLines(int)
 {
 }
@@ -3053,6 +3119,7 @@ int QApplication::wheelScrollLines()
 {
     return 0;
 }
+#endif
 #endif
 
 void QApplication::setEffectEnabled( Qt::UIEffect effect, bool enable )

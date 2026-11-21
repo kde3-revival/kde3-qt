@@ -234,6 +234,12 @@ bool QClipboard::event( QEvent *e )
 {
     if ( e->type() != QEvent::Clipboard )
 	return QObject::event( e );
+#ifdef QT_WAYLAND
+    if ( !((QCustomEvent *)e)->data() ) {    // from qt_clipboard_changed()
+	emit dataChanged();
+	return TRUE;
+    }
+#endif
 
     QWSPropertyNotifyEvent *event = (QWSPropertyNotifyEvent *)(((QCustomEvent *)e)->data());
     if ( event && event->simpleData.state == QWSPropertyNotifyEvent::PropertyNewValue ) {
@@ -243,12 +249,45 @@ bool QClipboard::event( QEvent *e )
     return TRUE;
 }
 
+#ifdef QT_WAYLAND
+extern void qt_wl_clipboard_set( QMimeSource * );
+extern bool qt_wl_clipboard_owned();
+extern QMimeSource *qt_wl_clipboard_offer();
+void qt_clipboard_changed();
+
+// what we offer to the other clients
+QMimeSource *qt_clipboard_source()
+{
+    return internalCbData ? internalCbData->source() : 0;
+}
+
+// another client took the selection
+void qt_clipboard_lost()
+{
+    if ( internalCbData )
+	internalCbData->clear();
+    qt_clipboard_changed();
+}
+
+void qt_clipboard_changed()
+{
+    if ( qApp ) {
+	QCustomEvent e( QEvent::Clipboard, 0 );
+	QApplication::sendEvent( QApplication::clipboard(), &e );
+    }
+}
+#endif
+
 #ifndef QT_NO_MIMECLIPBOARD
 QMimeSource* QClipboard::data( Mode mode ) const
 {
     if ( mode != Clipboard ) return 0;
 
     QClipboardData *d = clipboardData();
+#ifdef QT_WAYLAND
+    if ( !qt_wl_clipboard_owned() )
+	return qt_wl_clipboard_offer();
+#endif
     return d->source();
 }
 
@@ -260,6 +299,9 @@ void QClipboard::setData( QMimeSource* src, Mode mode )
     setupOwner();
 
     d->setSource( src );
+#ifdef QT_WAYLAND
+    qt_wl_clipboard_set( src );
+#endif
     emit dataChanged();
 }
 #endif
@@ -278,8 +320,12 @@ bool QClipboard::ownsSelection() const
 
 bool QClipboard::ownsClipboard() const
 {
+#ifdef QT_WAYLAND
+    return qt_wl_clipboard_owned();
+#else
     qWarning("QClipboard::ownsClipboard: UNIMPLEMENTED!");
     return FALSE;
+#endif
 }
 
 

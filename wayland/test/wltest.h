@@ -12,6 +12,8 @@ public:
     Window();
 protected:
     void resizeEvent( QResizeEvent * );
+    void windowActivationChange( bool );
+    bool eventFilter( QObject *, QEvent * );
 private slots:
     void addItem();
     void clearList();
@@ -23,6 +25,10 @@ private slots:
     void comboActivated( const QString & );
     void sliderMoved( int );
     void open();
+    void listScrolledV( int );
+    void listScrolledH( int );
+    void clipboardChanged();
+    void printGeometry();
     void about();
 private:
     QLineEdit *edit_;

@@ -8,7 +8,7 @@ WLSCAN  ?= wayland-scanner
 CXX     ?= g++
 CC      ?= gcc
 
-PKGS       := wayland-client xkbcommon freetype2 fontconfig
+PKGS       := wayland-client wayland-cursor xkbcommon freetype2 fontconfig
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS))
 PKG_LIBS   := $(shell pkg-config --libs $(PKGS))
 
@@ -35,7 +35,7 @@ DEFS := -DQWS -DQT_WAYLAND -DQT_SHARED -DQT_THREAD_SUPPORT -D_REENTRANT -DQT_NO_
 INCS := -I$(SRCROOT)/wayland/gen -I$(SRCROOT)/mkspecs/linux-g++ -I$(SRCROOT)/include \
         -I$(SRCROOT)/include/private -I$(SRCROOT)/src/kernel -I$(BUILD)/moc -I$(BUILD)/proto $(PKG_CFLAGS)
 OPT  ?= -O1
-CXXFLAGS := -pipe -fPIC $(OPT) -w -fpermissive -fno-strict-aliasing $(DEFS) $(INCS)
+CXXFLAGS := -pipe -fPIC $(OPT) -w -fpermissive -fno-strict-aliasing -MMD -MP $(DEFS) $(INCS)
 
 LIB := $(BUILD)/lib/libqt-wl.so.3
 
@@ -82,7 +82,8 @@ $(BUILD)/obj/moc/%.o: $(BUILD)/moc/%.cpp
 moc: $(foreach h,$(MOCHDRS),$(BUILD)/moc/moc_$(notdir $(h:.h=.cpp))) $(MOCINC)
 
 .PHONY: all moc
-.SECONDARY:
+.PRECIOUS: $(BUILD)/proto/% $(BUILD)/moc/%
+-include $(OBJS:.o=.d) $(MOCOBJS:.o=.d)
 
 # The test program
 TEST := $(BUILD)/bin/wltest

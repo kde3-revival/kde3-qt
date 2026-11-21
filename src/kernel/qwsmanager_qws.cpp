@@ -122,6 +122,10 @@ struct WMStyleFactoryItem {
 
 QWSDecoration *QWSManager::newDefaultDecoration()
 {
+#ifdef QT_WAYLAND
+    extern QWSDecoration *qt_wl_new_decoration();
+    return qt_wl_new_decoration();
+#endif
     return new QWSDefaultDecoration;
 }
 
@@ -233,14 +237,19 @@ void QWSManager::mousePressEvent(QMouseEvent *e)
         }
 #ifdef QT_WAYLAND
         // the compositor moves and resizes the surface (xdg_toplevel.move
-        // and .resize, with the serial of this press)
-        if ( activeRegion >= QWSDecoration::Title &&
+        // and .resize, with the serial of this press); a move starts only
+        // when the pointer is dragged (mouseMoveEvent), so that a double
+        // click on the title can maximize
+        if ( activeRegion > QWSDecoration::Title &&
              activeRegion <= QWSDecoration::BottomRight ) {
-            if ( activeRegion == QWSDecoration::Title )
-                qt_wl_begin_move( managed );
-            else if ( !managed->isMaximized() )
+            if ( !managed->isMaximized() && !qt_wl_is_maximized( managed ) )
                 qt_wl_begin_resize( managed, activeRegion );
             activeRegion = QWSDecoration::None;
+            return;
+        }
+        if ( activeRegion == QWSDecoration::Title ) {
+            active = managed;
+            managed->grabMouse();
             return;
         }
 #endif
@@ -264,7 +273,9 @@ void QWSManager::mouseReleaseEvent(QMouseEvent *e)
 {
     managed->releaseMouse();
     if (e->button() == Qt::LeftButton) {
+#ifndef QT_WAYLAND
 	handleMove();
+#endif
 	mousePos = e->globalPos();
 	QWSDecoration::Region rgn = pointInRegion(e->globalPos());
 	QWSDecoration::Region activatedRegion = activeRegion;
@@ -335,7 +346,17 @@ void QWSManager::mouseMoveEvent(QMouseEvent *e)
     dx = g.x() - mousePos.x();
     dy = g.y() - mousePos.y();
 
+#ifdef QT_WAYLAND
+    // dragging the title: the compositor moves the window from here on
+    if ( activeRegion == QWSDecoration::Title && QABS(dx) + QABS(dy) >= 4 ) {
+        managed->releaseMouse();
+        releaseGrab();
+        qt_wl_begin_move( managed );
+    }
+    dx = dy = 0;
+#else
     handleMove();
+#endif
 
     // button regions
     QWSDecoration::Region r = pointInRegion(e->globalPos());
@@ -432,6 +453,18 @@ void QWSManager::handleMove()
     dy = 0;
 }
 
+#ifdef QT_WAYLAND
+void QWSManager::mouseDoubleClickEvent(QMouseEvent *e)
+{
+    if ( e->button() == Qt::LeftButton &&
+         pointInRegion( e->globalPos() ) == QWSDecoration::Title ) {
+        managed->releaseMouse();
+        releaseGrab();
+        toggleMaximize();
+    }
+}
+#endif
+
 void QWSManager::paintEvent(QPaintEvent *)
 {
     if (!managed->isVisible())
@@ -442,6 +475,12 @@ void QWSManager::paintEvent(QPaintEvent *)
     // Adjust our widget region to contain the window
     // manager decoration instead of the widget itself.
     QRegion r = managed->topData()->decor_allocated_region;
+#ifdef QT_WAYLAND
+    // the painter draws into the window's backing store, not the screen
+    QRect bs = qt_wl_backing_rect( managed );
+    r &= bs;
+    r.translate( -bs.x(), -bs.y() );
+#else
     int rgnIdx = managed->alloc_region_index;
     if ( rgnIdx >= 0 ) {
 	QRegion newRegion;
@@ -458,6 +497,7 @@ void QWSManager::paintEvent(QPaintEvent *)
 	    r &= newRegion;
 	}
     }
+#endif
     painter.internalGfx()->setWidgetDeviceRegion( r );
 
     painter.setClipRegion(dec.region(managed, managed->rect()));
@@ -621,6 +661,13 @@ void QWSButton::paint()
 {
     if (manager->widget()->isVisible()) {
 	QWSDecoration &dec = QApplication::qwsDecoration();
+#ifdef QT_WAYLAND
+	// the whole frame again (QWSManager::paintEvent knows where the
+	// frame is in the backing store); cheap enough for a hover change
+	QPaintEvent e( QRect( 0, 0, 1, 1 ) );
+	QApplication::sendEvent( manager, &e );
+	return;
+#endif
 	QPainter painter(manager->widget());
 	painter.setClipRegion(dec.region(manager->widget(), manager->widget()->rect()));
 	dec.paintButton(&painter, manager->widget(), type, state());

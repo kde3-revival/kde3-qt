@@ -298,11 +298,12 @@ void QWidget::create( WId window, bool initializeWindow, bool /*destroyOldWindow
 	    // get size of wm decoration
 	    QRegion r = QApplication::qwsDecoration().region(this, crect);
 	    QRect br( r.boundingRect() );
-	    crect.moveBy( crect.x()-br.x(), crect.y()-br.y() );
+	    // the frame strut, measured before the move (the frame moves too)
 	    extra->topextra->fleft = crect.x()-br.x();
 	    extra->topextra->ftop = crect.y()-br.y();
 	    extra->topextra->fright = br.right()-crect.right();
 	    extra->topextra->fbottom = br.bottom()-crect.bottom();
+	    crect.moveBy( crect.x()-br.x(), crect.y()-br.y() );
 	    topData()->qwsManager = new QWSManager(this);
 	} else if ( topData()->qwsManager ) {
 	    delete topData()->qwsManager;
@@ -1765,12 +1766,16 @@ QGfx * QWidget::graphicsContext(bool clip_children) const
 #ifdef QT_WAYLAND
     // paint into the top-level's backing store, not into a screen
     QPoint origin;
-    qgfx_qws = qt_wl_widget_gfx( topLevelWidget(), &origin );
+    QSize size;
+    qgfx_qws = qt_wl_widget_gfx( topLevelWidget(), &origin, &size );
     if ( qgfx_qws ) {
 	QRegion r;
 	if ( isVisible() && topLevelWidget()->isVisible() )
 	    r = clip_children ? paintableRegion() : allocatedRegion();
 	r.translate( -origin.x(), -origin.y() );
+	// the allocation follows a resize later (RegionModified) than the
+	// backing store: never paint outside it
+	r &= QRect( QPoint( 0, 0 ), size );
 	QPoint offset = mapToGlobal( QPoint(0,0) ) - origin;
 	qgfx_qws->setWidgetDeviceRegion( r );
 	qgfx_qws->setOffset( offset.x(), offset.y() );

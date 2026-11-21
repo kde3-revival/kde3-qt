@@ -83,7 +83,11 @@ protected:
     virtual void mouseMoveEvent(QMouseEvent *);
     virtual void mousePressEvent(QMouseEvent *);
     virtual void mouseReleaseEvent(QMouseEvent *);
+#ifdef QT_WAYLAND
+    virtual void mouseDoubleClickEvent(QMouseEvent *);
+#else
     virtual void mouseDoubleClickEvent(QMouseEvent *) {}
+#endif
     virtual void paintEvent(QPaintEvent *);
 
     void menu(const QPoint &);

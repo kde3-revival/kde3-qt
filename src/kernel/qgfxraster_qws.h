@@ -211,7 +211,7 @@ public:
     int pixelHeight() const { return height; }
     virtual int bitDepth() = 0;
 
-    virtual void setScreen(QScreen * t,QScreenCursor * c,bool swc,int * ot,
+    virtual void setScreen(QScreen * t,QScreenCursor *,bool,int * ot,
 			   int * lo) {
 	gfx_screen=t;
 #ifndef QT_NO_QWS_CURSOR

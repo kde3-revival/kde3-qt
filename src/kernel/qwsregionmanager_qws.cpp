@@ -296,6 +296,7 @@ bool QWSRegionManager::attach( const QString &filename )
 
     return ( shmId != -1 && (int)data != -1 );
 #else
+	Q_UNUSED( filename );
 	int dataSize = sizeof(QWSRegionHeader)                // header
 		    + sizeof(QWSRegionIndex) * QT_MAX_REGIONS // + index
 		    + sizeof(QRect) * regHdr->maxRects;       // + rects

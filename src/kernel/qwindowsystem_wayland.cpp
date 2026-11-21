@@ -1241,6 +1241,9 @@ static const wl_pointer_listener pointer_listener = {
     pointer_enter, pointer_leave, pointer_motion, pointer_button, pointer_axis,
     pointer_frame, pointer_axis_source, pointer_axis_stop, pointer_axis_discrete,
     pointer_axis_value120, pointer_axis_direction
+#ifdef WL_POINTER_WARP_SINCE_VERSION
+    , 0                         // warp: wl_seat version 11, not bound
+#endif
 };
 
 /*****************************************************************************
@@ -1284,7 +1287,7 @@ static int qt_key_for( xkb_keysym_t sym, uint unicode )
 	return Qt::Key_F1 + (sym - XKB_KEY_F1);
     if ( unicode >= 0x20 && unicode < 0xffff && unicode != 0x7f ) {
 	ushort u = QChar( (ushort)unicode ).upper().unicode();
-	return u < 0x1000 ? u : Qt::Key_unknown;
+	return u < 0x1000 ? (int)u : (int)Qt::Key_unknown;
     }
     return Qt::Key_unknown;
 }
@@ -1988,7 +1991,8 @@ void QWSServer::startup( int )
     wl->ddm = 0; wl->ddev = 0; memset( wl->swallowed, 0, sizeof(wl->swallowed) );
     wl->xkb = xkb_context_new( XKB_CONTEXT_NO_FLAGS );
     wl->keymap = 0; wl->xkbstate = 0; wl->ctable = 0; wl->cstate = 0; wl->repeat_rate = 25; wl->repeat_delay = 600;
-    wl->repeat_key = 0; wl->next_id = 1;
+    // window ids: never valid XIDs (KDE code hands winId() to Xlib)
+    wl->repeat_key = 0; wl->next_id = 0x20000000;
     wl->infos.setAutoDelete( TRUE );
     wl->registry = wl_display_get_registry( wl->display );
     wl_registry_add_listener( wl->registry, &registry_listener, 0 );
@@ -2001,6 +2005,11 @@ void QWSServer::startup( int )
 	wl->out_h /= wl->out_scale;
     }
     qwsServer = new QWSServer;
+}
+
+struct wl_display *qt_wayland_display()
+{
+    return wl ? wl->display : 0;
 }
 
 void QWSServer::closedown()

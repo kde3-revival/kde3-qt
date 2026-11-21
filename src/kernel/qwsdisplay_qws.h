@@ -41,7 +41,9 @@
 
 #include "qobject.h"
 #include "qregion.h"
+#ifndef QT_NO_QWS_MULTIPROCESS
 #include "private/qlock_p.h"
+#endif
 #include "qwindowdefs.h"
 
 #include "qptrlist.h"
@@ -127,12 +129,20 @@ public:
     void setCaption( QWidget *w, const QString & );
 
     // Lock display for access only by this process
+#ifndef QT_NO_QWS_MULTIPROCESS
     static bool initLock( const QString &filename, bool create = FALSE );
     static bool grabbed() { return lock->locked(); }
     static void grab() { lock->lock( QLock::Read ); }
     static void grab( bool write )
 	{ lock->lock( write ? QLock::Write : QLock::Read ); }
     static void ungrab() { lock->unlock(); }
+#else
+    // one process (Wayland): nothing to lock against
+    static bool grabbed() { return FALSE; }
+    static void grab() {}
+    static void grab( bool ) {}
+    static void ungrab() {}
+#endif
 
 #ifdef QT_QWS_DYNAMIC_TRANSFORMATION
     static void setTransformation( int t );
@@ -147,7 +157,9 @@ private:
 
     int getPropertyLen;
     char *getPropertyData;
+#ifndef QT_NO_QWS_MULTIPROCESS
     static QLock *lock;
+#endif
 };
 
 extern QWSDisplay *qt_fbdpy;

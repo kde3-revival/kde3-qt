@@ -20,7 +20,16 @@ PKG_LIBS   := $(shell pkg-config --libs $(WLPKGS)) -lglib-2.0 -lpng -lz -lGL -lX
 SRCS    := $(shell cat $(SRCROOT)/wayland/sources-x11.txt)
 CSRCS   := $(filter %.c,$(SRCS))
 CXXSRCS := $(filter %.cpp,$(SRCS))
-OBJS    := $(CXXSRCS:%.cpp=$(BUILD)/obj/%.o) $(CSRCS:%.c=$(BUILD)/obj/%.o)
+# The Wayland back end: *_wl.cpp and the QWS classes it uses, compiled with
+# the QWS configuration (wayland/qws-config.h) and the protocol headers
+WLSRCS  := $(shell cat $(SRCROOT)/wayland/sources-wl.txt)
+WLOBJS  := $(WLSRCS:%.cpp=$(BUILD)/obj/%.o)
+PROTOS  := xdg-shell xdg-decoration-unstable-v1 cursor-shape-v1 tablet-v2 \
+           primary-selection-unstable-v1 xdg-activation-v1
+PROTO_H := $(PROTOS:%=$(BUILD)/proto/%-client-protocol.h)
+PROTO_O := $(PROTOS:%=$(BUILD)/obj/proto/%-protocol.o)
+OBJS    := $(CXXSRCS:%.cpp=$(BUILD)/obj/%.o) $(CSRCS:%.c=$(BUILD)/obj/%.o) $(WLOBJS) $(PROTO_O)
+WLSCAN  ?= wayland-scanner
 
 # moc: "input output" pairs; outputs moc_*.cpp are compiled, *.moc are included
 MOCPAIRS := $(shell tr ' ' ':' < $(SRCROOT)/wayland/mocs-x11.txt)
@@ -39,6 +48,8 @@ INCS := -I$(BUILD)/gen -I$(SRCROOT)/mkspecs/linux-g++ -I$(SRCROOT)/src -I$(SRCRO
 OPT  ?= -O2
 CXXFLAGS := -pipe -pthread -Wall -W $(OPT) -fPIC -MMD -MP $(DEFS) $(INCS)
 CFLAGS   := -pipe -Wall -W $(OPT) -fPIC -MMD -MP $(DEFS) $(INCS)
+# Qt's own sources (not the test programs) see the private *_wl members
+LIBFLAGS := $(CXXFLAGS) -DQT_WL_BACKEND
 
 LIB := $(BUILD)/lib/libkde3-qt.so.3
 
@@ -46,15 +57,28 @@ all: $(LIB)
 
 $(LIB): $(OBJS) $(MOCOBJS)
 	@mkdir -p $(dir $@)
-	$(CXX) -shared -Wl,-soname,libkde3-qt.so.3 -o $@ $^ $(PKG_LIBS)
+	$(CXX) -shared -Wl,-soname,libkde3-qt.so.3 -Wl,--no-undefined -o $@ $^ $(PKG_LIBS)
 	ln -sf libkde3-qt.so.3 $(BUILD)/lib/libkde3-qt.so
 
 $(BUILD)/obj/%.o: $(SRCROOT)/src/%.cpp | $(MOCINC)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(LIBFLAGS) -c $< -o $@
+$(WLOBJS): $(BUILD)/obj/%.o: $(SRCROOT)/src/%.cpp $(PROTO_H) | $(MOCINC)
+	@mkdir -p $(dir $@)
+	$(CXX) $(LIBFLAGS) -DQT_WAYLAND -include $(SRCROOT)/wayland/qws-config.h -I$(SRCROOT)/src/kernel \
+	    -I$(SRCROOT)/include/private -I$(BUILD)/proto -c $< -o $@
+$(BUILD)/proto/%-client-protocol.h: $(SRCROOT)/wayland/protocols/%.xml
+	@mkdir -p $(dir $@)
+	$(WLSCAN) client-header $< $@
+$(BUILD)/proto/%-protocol.c: $(SRCROOT)/wayland/protocols/%.xml
+	@mkdir -p $(dir $@)
+	$(WLSCAN) private-code $< $@
+$(BUILD)/obj/proto/%.o: $(BUILD)/proto/%.c
+	@mkdir -p $(dir $@)
+	$(CC) -fPIC $(OPT) -fvisibility=hidden -c $< -o $@
 $(BUILD)/obj/tools/qconfig.o: $(BUILD)/gen/qconfig.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(LIBFLAGS) -c $< -o $@
 $(BUILD)/obj/%.o: $(SRCROOT)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -67,7 +91,7 @@ endef
 $(foreach p,$(sort $(MOCPAIRS)),$(eval $(call MOC_RULE,$(p))))
 $(BUILD)/obj/moc/%.o: $(BUILD)/moc/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(LIBFLAGS) -c $< -o $@
 
 .PHONY: all test
 .PRECIOUS: $(BUILD)/moc/%

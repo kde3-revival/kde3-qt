@@ -1,0 +1,9 @@
+kernel/qapplication_wl.cpp
+kernel/qwsevent_qws.cpp
+kernel/qwscommand_qws.cpp
+kernel/qwsproperty_qws.cpp
+kernel/qwsregionmanager_qws.cpp
+kernel/qgfx_qws.cpp
+kernel/qgfxraster_qws.cpp
+kernel/qwindowsystem_wayland.cpp
+kernel/qpaintdevice_wl.cpp

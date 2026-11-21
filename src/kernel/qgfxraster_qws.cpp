@@ -43,6 +43,7 @@
 #include "qmemorymanager_qws.h"
 #include "qwsregionmanager_qws.h"
 #include "qwsdisplay_qws.h"
+#include "qpaintdevice_wl_p.h"
 #ifndef QT_WAYLAND
 #include "qgfxdriverfactory_qws.h"
 #endif
@@ -933,13 +934,18 @@ void* QGfxRasterBase::beginTransaction(const QRect& r)
 #ifndef QT_NO_QWS_CURSOR
     return (void*)swc_do_save;
 #else
+    Q_UNUSED( r );
     return (void*)0;
 #endif
 }
 
 void QGfxRasterBase::endTransaction(void* data)
 {
+#ifndef QT_NO_QWS_CURSOR
     bool swc_do_save = !!data;
+#else
+    Q_UNUSED( data );
+#endif
     GFX_END;
 }
 
@@ -1383,62 +1389,13 @@ void QGfxRasterBase::setAlphaSource(int i,int i2,int i3,int i4)
 
 void QGfxRasterBase::drawGlyphs(QMemoryManager::FontID font, glyph_t *glyphs, QPoint *positions, int num_glyphs )
 {
-    if (!ncliprect)
-	return;
-    // Clipping can be handled by blt
-    // Offset is handled by blt
-
-    int loopc;
-
-#ifdef DEBUG_LOCKS
-    qDebug("unaccelerated drawText grab");
-#endif
-
-#if !defined(QT_NO_QWS_MULTIPROCESS) && !defined(QT_PAINTER_LOCKING)
-    QWSDisplay::grab(); // we need it later, and grab-must-precede-lock
-#endif
-
-#ifdef DEBUG_LOCKS
-    qDebug("unaccelerated drawText lock");
-#endif
-
-    setSourcePen();
-    if ( memorymanager->fontSmooth(font) ) {
-	setAlphaType(SeparateAlpha);
-    } else {
-	setAlphaType(BigEndianMask);
-    }
-
-    for( loopc=0; loopc < num_glyphs; loopc++ ) {
-	QGlyph glyph = memorymanager->lockGlyph( font, glyphs[loopc] );
-	int myw = glyph.metrics->width;
-	srcwidth = myw;
-	srcheight = glyph.metrics->height;
-	setAlphaSource(glyph.data,glyph.metrics->linestep);
-	int myx = positions[loopc].x();
-	int myy = positions[loopc].y();
-	myx += glyph.metrics->bearingx;
-	myy -= glyph.metrics->bearingy;
-	if( glyph.metrics->width < 1 || glyph.metrics->height < 1
-	    || glyph.metrics->width > 1000 || glyph.metrics->height > 1000
-	    || glyph.metrics->linestep == 0)
-	{
-	    // non-printing characters
-	} else {
-	    blt(myx,myy,myw,glyph.metrics->height,0,0);
-	}
-	// ... unlock glyph
-    }
-#ifdef DEBUG_LOCKS
-    qDebug("unaccelerated drawText unlock");
-#endif
-#ifdef DEBUG_LOCKS
-    qDebug("unaccelerated drawText ungrab");
-#endif
-#if !defined(QT_NO_QWS_MULTIPROCESS) && !defined(QT_PAINTER_LOCKING)
-    QWSDisplay::ungrab();
-#endif
-    setAlphaType(IgnoreAlpha);
+    // The QWS glyph cache (QMemoryManager) is not part of the runtime-
+    // platform library: on Wayland the text is drawn by the font engine
+    // (runtime-platform step 5) with setAlphaSource() and blt().
+    Q_UNUSED( font );
+    Q_UNUSED( glyphs );
+    Q_UNUSED( positions );
+    Q_UNUSED( num_glyphs );
 }
 
 /*!
@@ -1631,7 +1588,7 @@ bool QGfxRasterBase::inClip(int x, int y, QRect* cr, bool known_to_be_outside)
 	    m = a + h;
 //	    qDebug("l = %d, m = %d", l, m);
 	    const QRect& r = cliprect[m];
-	    if ( r.bottom() < y || r.top() <= y && r.right() < x ) {
+	    if ( r.bottom() < y || ( r.top() <= y && r.right() < x ) ) {
 		// m is before (x,y)
 		a = m + 1;
 		l = l - h - 1;
@@ -2399,11 +2356,11 @@ template <const int depth, const int type>
 void QGfxRaster<depth,type>::setSource(const QPaintDevice * p)
 {
     QPaintDeviceMetrics qpdm(p);
-    srclinestep=((QPaintDevice *)p)->bytesPerLine();
+    srclinestep=qt_wl_bytes_per_line( p );
     srcdepth=qpdm.depth();
     if(srcdepth==0)
 	abort();
-    srcbits=((QPaintDevice *)p)->scanLine(0);
+    srcbits=qt_wl_scanline( p, 0 );
     srctype=SourceImage;
     srcpixeltype=NormalPixel;
     setAlphaType(IgnoreAlpha);
@@ -2582,19 +2539,12 @@ GFX_INLINE void QGfxRaster<depth,type>::drawPointUnclipped( int x, unsigned char
 	        s = (~x & 1) << 2;
 #endif
 	    *d = ( *d & MASK4BPP(s) ) | (pixel << s);
-	} else if ( depth == 1 )
-#ifdef QT_QWS_EXPERIMENTAL_REVERSE_BIT_ENDIANNESS
-	    if ( is_screen_gfx ) {
-	    if ( pixel )
-		l[x/8] |= 0x80 >> (x%8);
-	    else
-		l[x/8] &= ~(0x80 >> (x%8));
-	    } else
-#endif
+	} else if ( depth == 1 ) {
 	    if ( pixel )
 		l[x/8] |= 1 << (x%8);
 	    else
 		l[x/8] &= ~(1 << (x%8));
+	}
     } else if(myrop==XorROP) {
 	if ( depth == 32 )
 	    ((QRgb*)l)[x] = ((QRgb*)l)[x] ^ pixel;
@@ -2617,19 +2567,12 @@ GFX_INLINE void QGfxRaster<depth,type>::drawPointUnclipped( int x, unsigned char
 	    unsigned char e = ( p & MASK4BPP(s) ) |
 			      ( (p ^ (pixel << s)) & MASK4BPP(4-s) );
 	    *d = e;
-	} else if ( depth == 1 )
-#ifdef QT_QWS_EXPERIMENTAL_REVERSE_BIT_ENDIANNESS
-	    if ( is_screen_gfx ) {
-	    if ( pixel )
-		l[x/8] |= 0x80 >> (x%8);
-	    else
-		l[x/8] &= ~(0x80 >> (x%8));
-	    } else
-#endif
+	} else if ( depth == 1 ) {
 	    if ( pixel )
 		l[x/8] |= 1 << (x%8);
 	    else
 		l[x/8] &= ~(1 << (x%8));
+	}
     } else if(myrop==NotROP) {
 	if ( depth == 32 )
 	    ((QRgb*)l)[x] = ~(((QRgb*)l)[x]);
@@ -2650,19 +2593,12 @@ GFX_INLINE void QGfxRaster<depth,type>::drawPointUnclipped( int x, unsigned char
 #endif
 	    unsigned char p = *d;
 	    *d = (p & MASK4BPP(s)) | ((~p) & MASK4BPP(4-s));
-	} else if ( depth == 1 )
-#ifdef QT_QWS_EXPERIMENTAL_REVERSE_BIT_ENDIANNESS
-	    if ( is_screen_gfx ) {
-	    if ( pixel )
-		l[x/8] |= 0x80 >> (x%8);
-	    else
-		l[x/8] &= ~(0x80 >> (x%8));
-	    } else
-#endif
+	} else if ( depth == 1 ) {
 	    if ( pixel )
 		l[x/8] |= 1 << (x%8);
 	    else
 		l[x/8] &= ~(1 << (x%8));
+	}
     } else {
 	// ...
     }
@@ -3024,7 +2960,7 @@ const double Q_PI   = 3.14159265358979323846;   // pi
 const double Q_2PI  = 6.28318530717958647693;   // 2*pi
 const double Q_PI2  = 1.57079632679489661923;   // pi/2
 
-double qsincos( double a, bool calcCos=FALSE )
+static double qsincos( double a, bool calcCos=FALSE )	// qpainter_x11.cpp has its own
 {
     if ( calcCos )                              // calculate cosine
 	a -= Q_PI2;
@@ -3050,8 +2986,8 @@ double qsincos( double a, bool calcCos=FALSE )
     return (a-a3/6+a5/120-a7/5040+a9/362880-a11/39916800)*sign;
 }
 
-inline double qsin( double a ) { return qsincos(a,FALSE); }
-inline double qcos( double a ) { return qsincos(a,TRUE); }
+static inline double qsin( double a ) { return qsincos(a,FALSE); }
+static inline double qcos( double a ) { return qsincos(a,TRUE); }
 
 double qatan2( double y, double x )
 {
@@ -3371,13 +3307,13 @@ GFX_INLINE void QGfxRaster<depth,type>::hlineUnclipped( int x1,int x2,unsigned c
 	    switch(count%8){
 		case 0:
 		    while ( myptr2 != end2 ) {
-			*myptr2++ = put;
-		case 7: *myptr2++ = put;
-		case 6: *myptr2++ = put;
-		case 5: *myptr2++ = put;
-		case 4: *myptr2++ = put;
-		case 3: *myptr2++ = put;
-		case 2: *myptr2++ = put;
+			*myptr2++ = put; [[fallthrough]];
+		case 7: *myptr2++ = put; [[fallthrough]];
+		case 6: *myptr2++ = put; [[fallthrough]];
+		case 5: *myptr2++ = put; [[fallthrough]];
+		case 4: *myptr2++ = put; [[fallthrough]];
+		case 3: *myptr2++ = put; [[fallthrough]];
+		case 2: *myptr2++ = put; [[fallthrough]];
 		case 1: *myptr2++ = put;
 		    }
 	    }
@@ -3408,13 +3344,13 @@ GFX_INLINE void QGfxRaster<depth,type>::hlineUnclipped( int x1,int x2,unsigned c
 	    switch(count%8){
 		case 0:
 		    while ( myptr2 != end2 ) {
-			*myptr2++ = put;
-			case 7: *myptr2++ = put;
-			case 6: *myptr2++ = put;
-			case 5: *myptr2++ = put;
-			case 4: *myptr2++ = put;
-			case 3: *myptr2++ = put;
-			case 2: *myptr2++ = put;
+			*myptr2++ = put; [[fallthrough]];
+			case 7: *myptr2++ = put; [[fallthrough]];
+			case 6: *myptr2++ = put; [[fallthrough]];
+			case 5: *myptr2++ = put; [[fallthrough]];
+			case 4: *myptr2++ = put; [[fallthrough]];
+			case 3: *myptr2++ = put; [[fallthrough]];
+			case 2: *myptr2++ = put; [[fallthrough]];
 			case 1: *myptr2++ = put;
 		    }
 	    }
@@ -4328,13 +4264,13 @@ GFX_INLINE void QGfxRaster<depth,type>::hAlphaLineUnclipped( int x1,int x2,
 	    switch(count%8){
 		case 0:
 		    while ( myptr2 != end2 ) {
-			DUFF_WRITE_WORD
-		case 7: DUFF_WRITE_WORD
-		case 6: DUFF_WRITE_WORD
-		case 5: DUFF_WRITE_WORD
-		case 4: DUFF_WRITE_WORD
-		case 3: DUFF_WRITE_WORD
-		case 2: DUFF_WRITE_WORD
+			DUFF_WRITE_WORD [[fallthrough]];
+		case 7: DUFF_WRITE_WORD [[fallthrough]];
+		case 6: DUFF_WRITE_WORD [[fallthrough]];
+		case 5: DUFF_WRITE_WORD [[fallthrough]];
+		case 4: DUFF_WRITE_WORD [[fallthrough]];
+		case 3: DUFF_WRITE_WORD [[fallthrough]];
+		case 2: DUFF_WRITE_WORD [[fallthrough]];
 		case 1: DUFF_WRITE_WORD
 		    }
 	    }
@@ -4512,8 +4448,9 @@ GFX_INLINE void QGfxRaster<depth,type>::hAlphaLineUnclipped( int x1,int x2,
 		(gfx_screen->alloc( qRed(rgb), qGreen(rgb), qBlue(rgb) ) & 0x0f);
 	    else
 #endif
-	    *myptr++ = (*myptr & 0x0f) |
+	    *myptr = (*myptr & 0x0f) |
 		(gfx_screen->alloc( qRed(rgb), qGreen(rgb), qBlue(rgb) ) << 4);
+	    myptr++;
 	}
 
         for ( ;loopc < w-1; loopc += 2 ) {
@@ -4683,13 +4620,13 @@ void QGfxRaster<depth,type>::fillRect( int rx,int ry,int w,int h )
 		switch(count%8){
 		    case 0:
 			while ( myptr2 != end2 ) {
-			    *myptr2++ = put;
-		    case 7: *myptr2++ = put;
-		    case 6: *myptr2++ = put;
-		    case 5: *myptr2++ = put;
-		    case 4: *myptr2++ = put;
-		    case 3: *myptr2++ = put;
-		    case 2: *myptr2++ = put;
+			    *myptr2++ = put; [[fallthrough]];
+		    case 7: *myptr2++ = put; [[fallthrough]];
+		    case 6: *myptr2++ = put; [[fallthrough]];
+		    case 5: *myptr2++ = put; [[fallthrough]];
+		    case 4: *myptr2++ = put; [[fallthrough]];
+		    case 3: *myptr2++ = put; [[fallthrough]];
+		    case 2: *myptr2++ = put; [[fallthrough]];
 		    case 1: *myptr2++ = put;
 			}
 		}
@@ -4893,8 +4830,8 @@ void QGfxRaster<depth,type>::fillRect( int rx,int ry,int w,int h )
 		srccol=pixel;
 		srctype=SourcePen;
 		setAlphaType(LittleEndianMask);
-		setAlphaSource(cbrushpixmap->scanLine(0),
-			       cbrushpixmap->bytesPerLine());
+		setAlphaSource(qt_wl_scanline( cbrushpixmap, 0 ),
+			       qt_wl_bytes_per_line( cbrushpixmap ));
 	    }
 	} else {
 	    setSource(cbrushpixmap);
@@ -5143,8 +5080,8 @@ void QGfxRaster<depth,type>::drawPolygon( const QPointArray &pa, bool winding, i
 		    srccol=pixel;
 		    srctype=SourcePen;
 		    setAlphaType(LittleEndianMask);
-		    setAlphaSource(cbrushpixmap->scanLine(0),
-				   cbrushpixmap->bytesPerLine());
+		    setAlphaSource(qt_wl_scanline( cbrushpixmap, 0 ),
+				   qt_wl_bytes_per_line( cbrushpixmap ));
 		}
 	    } else {
 		setSource(cbrushpixmap);
@@ -6067,6 +6004,8 @@ points to the address after the area where the cursor image can be stored.
 
 int QScreen::initCursor(void* end_of_location, bool init)
 {
+    Q_UNUSED( end_of_location );
+    Q_UNUSED( init );
     /*
       The end_of_location parameter is unusual: it's the address
       after the cursor data.

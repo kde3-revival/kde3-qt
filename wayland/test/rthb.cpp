@@ -31,6 +31,10 @@ template struct StoreMember<FontD, &QFont::d>;
 
 static const struct { const char *script, *utf8; bool simple; } samples[] = {
     { "latin", "The quick brown fox jumps over the lazy dog, AV To Wa ff fi fl 0123", TRUE },
+    { "latin-long", "Typography: \"Quoted\" (parens) [brackets] {braces} -- en-dash, 1/2 + 3*4 = 13.5%; "
+		    "office affluent fjord Yves T.V. L'Atelier P.J. Harvey, W. Va. AVATAR Kafka 'single' "
+		    "f.f. ff-ff ffi ffl #hash @at ~tilde ^caret _under | pipe \\ back ~$100.00 \xc2\xa9 "
+		    "\xc3\x86sop \xc5\x92uvre na\xc3\xafve r\xc3\xa9sum\xc3\xa9 \xc5\x81\xc3\xb3" "d\xc5\xba", TRUE },
     { "romanian", "Ştiinţă şi ţară: ăâîșț ĂÂÎȘȚ, „ghilimele” – liniuță", TRUE },
     { "polish", "Zażółć gęślą jaźń ĄĘŁŃÓŚŹŻ", TRUE },
     { "greek", "Ξεσκεπάζω την ψυχοφθόρα βδελυγμία", TRUE },
@@ -43,6 +47,7 @@ static const struct { const char *script, *utf8; bool simple; } samples[] = {
 static const struct { const char *family; int px; } fonts[] = {
     { "Liberation Sans", 13 }, { "Liberation Serif", 16 }, { "Liberation Mono", 12 },
     { "Noto Sans", 11 }, { "Noto Sans", 20 }, { "DejaVu Sans", 13 },
+    { "Cantarell", 15 }, { "DejaVu Sans Mono", 13 }, { "Liberation Sans", 17 },
 };
 
 int main( int argc, char **argv )

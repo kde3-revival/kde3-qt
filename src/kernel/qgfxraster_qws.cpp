@@ -1461,6 +1461,146 @@ void QGfxRasterBase::drawGlyphs(QMemoryManager::FontID font, glyph_t *glyphs, QP
     Q_UNUSED( num_glyphs );
 }
 
+// a * b / 255, rounded as pixman's MUL_UN8 (the X server's XRender)
+static inline uint qt_gfx_mul_un8( uint a, uint b )
+{
+    uint t = a * b + 0x80;
+    return ( ( t >> 8 ) + t ) >> 8;
+}
+
+// one channel of Over with a solid opaque source s through coverage m
+static inline uint qt_gfx_over_un8( uint s, uint d, uint m )
+{
+    uint r = qt_gfx_mul_un8( s, m ) + qt_gfx_mul_un8( d, 255 - m );
+    return r > 255 ? 255 : r;
+}
+
+static void qt_gfx_blend_span32( QRgb *d, const unsigned char *m, int mx, int n,
+				 QGfx::MaskFormat format, QRgb color )
+{
+    const uint sr = qRed( color ), sg = qGreen( color ), sb = qBlue( color );
+    for ( int i = 0; i < n; ++i, ++mx ) {
+	const QRgb dp = d[i];
+	switch ( format ) {
+	case QGfx::MaskMono:
+	    if ( m[mx >> 3] & ( 0x80 >> ( mx & 7 ) ) )
+		d[i] = ( dp & 0xff000000 ) | ( color & 0xffffff );
+	    break;
+	case QGfx::MaskGray: {
+	    const uint a = m[mx];
+	    if ( a == 255 )
+		d[i] = ( dp & 0xff000000 ) | ( color & 0xffffff );
+	    else if ( a )
+		d[i] = ( dp & 0xff000000 ) | ( qt_gfx_over_un8( sr, qRed( dp ), a ) << 16 )
+		       | ( qt_gfx_over_un8( sg, qGreen( dp ), a ) << 8 )
+		       | qt_gfx_over_un8( sb, qBlue( dp ), a );
+	    break;
+	}
+	case QGfx::MaskLcd: {
+	    const uint ma = ((const uint *)m)[mx];
+	    if ( ma & 0xffffff )
+		d[i] = ( dp & 0xff000000 )
+		       | ( qt_gfx_over_un8( sr, qRed( dp ), ( ma >> 16 ) & 0xff ) << 16 )
+		       | ( qt_gfx_over_un8( sg, qGreen( dp ), ( ma >> 8 ) & 0xff ) << 8 )
+		       | qt_gfx_over_un8( sb, qBlue( dp ), ma & 0xff );
+	    break;
+	}
+	case QGfx::MaskColor: {
+	    // premultiplied source over the destination
+	    const uint sp = ((const uint *)m)[mx];
+	    const uint sa = sp >> 24;
+	    if ( sa == 255 ) {
+		d[i] = ( dp & 0xff000000 ) | ( sp & 0xffffff );
+	    } else if ( sp ) {
+		uint r = ( ( sp >> 16 ) & 0xff ) + qt_gfx_mul_un8( qRed( dp ), 255 - sa );
+		uint g = ( ( sp >> 8 ) & 0xff ) + qt_gfx_mul_un8( qGreen( dp ), 255 - sa );
+		uint b = ( sp & 0xff ) + qt_gfx_mul_un8( qBlue( dp ), 255 - sa );
+		d[i] = ( dp & 0xff000000 ) | ( QMIN( r, 255u ) << 16 )
+		       | ( QMIN( g, 255u ) << 8 ) | QMIN( b, 255u );
+	    }
+	    break;
+	}
+	}
+    }
+}
+
+// 1 bpp destination: as Xft's bitmaps (an opaque white source, Over, a1
+// stores the top bit of the alpha), a pixel is set where the coverage is
+// at least one half
+static void qt_gfx_blend_span1( unsigned char *l, int x, const unsigned char *m, int mx, int n,
+				QGfx::MaskFormat format )
+{
+    for ( int i = 0; i < n; ++i, ++mx, ++x ) {
+	bool set;
+	switch ( format ) {
+	case QGfx::MaskMono:
+	    set = m[mx >> 3] & ( 0x80 >> ( mx & 7 ) );
+	    break;
+	case QGfx::MaskGray:
+	    set = m[mx] & 0x80;
+	    break;
+	default:
+	    set = ((const uint *)m)[mx] & 0x80000000;
+	    break;
+	}
+	if ( set )
+	    l[x >> 3] |= 1 << ( x & 7 );
+    }
+}
+
+void QGfxRasterBase::blendMask( int x, int y, int w, int h, const unsigned char *mask,
+				int pitch, MaskFormat format, QRgb color )
+{
+    const int depth = bitDepth();
+    if ( w <= 0 || h <= 0 || ( depth != 32 && depth != 1 ) )
+	return;
+    x += xoffs;
+    y += yoffs;
+    const int x0 = x;		// the mask's origin on the device
+    const int y0 = y;
+
+    QRect cursRect( x, y, w + 1, h + 1 );
+    GFX_START( cursRect & clipbounds );
+    QRect r = QRect( x, y, w, h ) & clipbounds;
+    if ( r.isEmpty() ) {
+	GFX_END
+	return;
+    }
+    if ( (*gfx_optype) != 0 )
+	sync();
+    (*gfx_optype) = 0;
+
+    const bool mustclip = ncliprect != 1;
+    const int right = r.right();
+    for ( int ry = r.top(); ry <= r.bottom(); ++ry ) {
+	unsigned char *l = scanLine( ry );
+	const unsigned char *m = mask + ( ry - y0 ) * pitch;
+	QRect cr = r;
+	int rx = r.left();
+	bool plot = mustclip ? inClip( rx, ry, &cr ) : TRUE;
+	for (;;) {
+	    int x2 = cr.right();
+	    if ( x2 > right ) {
+		x2 = right;
+		if ( x2 < rx )
+		    break;
+	    }
+	    if ( plot ) {
+		if ( depth == 32 )
+		    qt_gfx_blend_span32( (QRgb *)l + rx, m, rx - x0, x2 - rx + 1, format, color );
+		else
+		    qt_gfx_blend_span1( l, rx, m, rx - x0, x2 - rx + 1, format );
+	    }
+	    rx = x2 + 1;
+	    if ( rx > right )
+		break;
+	    if ( mustclip )
+		plot = inClip( rx, ry, &cr, plot );
+	}
+    }
+    GFX_END
+}
+
 /*!
   \internal
 

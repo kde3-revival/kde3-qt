@@ -61,6 +61,7 @@
 #include "qtextengine_p.h"
 
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 #include <time.h>
 #include <stdlib.h>
@@ -133,6 +134,8 @@ static inline double pointSize( const QFontDef &request, QPaintDevice *paintdevi
 static QCString qt_fixXLFD( const QCString &xlfd )
 {
     QCString ret = xlfd;
+    if ( qt_wayland )			// no core fonts on Wayland
+	return ret;
     int count = 0;
     char **fontNames =
 	XListFonts( QPaintDevice::x11AppDisplay(), xlfd, 32768, &count );
@@ -602,6 +605,8 @@ static const char * const tryFonts[] = {
 // Returns TRUE if the font exists, FALSE otherwise
 static bool fontExists( const QString &fontName )
 {
+    if ( qt_wayland )			// no core fonts on Wayland
+	return FALSE;
     int count;
     char **fontNames = XListFonts( QPaintDevice::x11AppDisplay(),
 				   (char*)fontName.latin1(), 32768, &count );

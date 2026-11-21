@@ -44,6 +44,7 @@
 #include <qpaintdevicemetrics.h>
 
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -713,6 +714,10 @@ static unsigned char encodingLoaded[numEncodings];
 
 static void loadXlfds( const char *reqFamily, int encoding_id )
 {
+    // no core fonts on Wayland: fontconfig only
+    if ( qt_wayland )
+	return;
+
     QtFontFamily *fontFamily = reqFamily ? db->family( reqFamily ) : 0;
 
     // make sure we don't load twice
@@ -1473,6 +1478,64 @@ void QFontDatabase::createDatabase()
 // --------------------------------------------------------------------------------------
 #define MAXFONTSIZE_XFT 256
 #define MAXFONTSIZE_XLFD 128
+
+#ifdef QT_XFT2
+/*
+  Wayland: what XftDefaultSubstitute() adds to a pattern on an X server
+  without Xft resources and without a RENDER sub-pixel order, with the DPI
+  of Qt, so that fontconfig's choices and the FreeType engine's settings
+  are those of the Xft engine on X11.
+*/
+static void qt_wl_default_substitute( FcPattern *pattern, int screen )
+{
+    FcValue v;
+    if ( FcPatternGet( pattern, FC_ANTIALIAS, 0, &v ) == FcResultNoMatch )
+	FcPatternAddBool( pattern, FC_ANTIALIAS, FcTrue );
+    if ( FcPatternGet( pattern, FC_EMBOLDEN, 0, &v ) == FcResultNoMatch )
+	FcPatternAddBool( pattern, FC_EMBOLDEN, FcFalse );
+    if ( FcPatternGet( pattern, FC_HINTING, 0, &v ) == FcResultNoMatch )
+	FcPatternAddBool( pattern, FC_HINTING, FcTrue );
+    if ( FcPatternGet( pattern, FC_HINT_STYLE, 0, &v ) == FcResultNoMatch )
+	FcPatternAddInteger( pattern, FC_HINT_STYLE, FC_HINT_FULL );
+    if ( FcPatternGet( pattern, FC_AUTOHINT, 0, &v ) == FcResultNoMatch )
+	FcPatternAddBool( pattern, FC_AUTOHINT, FcFalse );
+    if ( FcPatternGet( pattern, FC_RGBA, 0, &v ) == FcResultNoMatch )
+	FcPatternAddInteger( pattern, FC_RGBA, FC_RGBA_UNKNOWN );
+    if ( FcPatternGet( pattern, FC_LCD_FILTER, 0, &v ) == FcResultNoMatch )
+	FcPatternAddInteger( pattern, FC_LCD_FILTER, FC_LCD_DEFAULT );
+    if ( FcPatternGet( pattern, FC_MINSPACE, 0, &v ) == FcResultNoMatch )
+	FcPatternAddBool( pattern, FC_MINSPACE, FcFalse );
+    if ( FcPatternGet( pattern, FC_DPI, 0, &v ) == FcResultNoMatch )
+	FcPatternAddDouble( pattern, FC_DPI, QPaintDevice::x11AppDpiY( screen ) );
+    if ( FcPatternGet( pattern, FC_SCALE, 0, &v ) == FcResultNoMatch )
+	FcPatternAddDouble( pattern, FC_SCALE, 1.0 );
+    FcDefaultSubstitute( pattern );
+}
+
+// Wayland: XftFontMatch() without a display
+static FcPattern *qt_wl_font_match( int screen, FcPattern *pattern, FcResult *result )
+{
+    FcPattern *p = FcPatternDuplicate( pattern );
+    if ( !p )
+	return 0;
+    FcConfigSubstitute( 0, p, FcMatchPattern );
+    qt_wl_default_substitute( p, screen );
+    FcPattern *match = FcFontMatch( 0, p, result );
+    FcPatternDestroy( p );
+    return match;
+}
+
+// Wayland: the FreeType engine for fontconfig's match (takes the pattern)
+static QFontEngine *qt_wl_open_font( FcPattern *match, int cmap )
+{
+    QFontEngineFT *fe = new QFontEngineFT( match, cmap );
+    if ( !fe->isValid() ) {
+	delete fe;
+	return 0;
+    }
+    return fe;
+}
+#endif // QT_XFT2
 #ifndef QT_NO_XFTFREETYPE
 static double addPatternProps(XftPattern *pattern, const QtFontStyle::Key &key, bool fakeOblique,
 			      bool smoothScalable, const QFontPrivate *fp, const QFontDef &request)
@@ -1560,6 +1623,8 @@ QFontEngine *loadEngine( QFont::Script script,
     Q_UNUSED(script);
 
     if ( fp && fp->rawMode ) {
+	if ( qt_wayland )
+	    return 0;
 	QCString xlfd = request.family.latin1();
 	FM_DEBUG( "Loading XLFD (rawmode) '%s'", xlfd.data() );
 
@@ -1616,8 +1681,9 @@ QFontEngine *loadEngine( QFont::Script script,
                                        style->smoothScalable, fp, request);
 
 	XftResult res;
-	XftPattern *result =
-	    XftFontMatch( QPaintDevice::x11AppDisplay(), fp->screen, pattern, &res );
+	XftPattern *result = qt_wayland
+	    ? qt_wl_font_match( fp->screen, pattern, &res )
+	    : XftFontMatch( QPaintDevice::x11AppDisplay(), fp->screen, pattern, &res );
 #ifdef QT_XFT2
 	if (result && script == QFont::Latin) {
 	    // since we added the Euro char on top, check we actually got the family
@@ -1632,7 +1698,9 @@ QFontEngine *loadEngine( QFont::Script script,
 		  FcCharSetAddChar(cs, sample_chars[script][j]);
 		FcPatternAddCharSet(pattern, FC_CHARSET, cs);
 		FcCharSetDestroy(cs);
-		result = XftFontMatch( QPaintDevice::x11AppDisplay(), fp->screen, pattern, &res );
+		result = qt_wayland
+		    ? qt_wl_font_match( fp->screen, pattern, &res )
+		    : XftFontMatch( QPaintDevice::x11AppDisplay(), fp->screen, pattern, &res );
 	    }
 	}
 #endif
@@ -1646,6 +1714,12 @@ QFontEngine *loadEngine( QFont::Script script,
             XftPatternAddBool(result, XFT_ANTIALIAS,
                               !(request.styleStrategy & QFont::NoAntialias));
         }
+	QFontEngine *fe;
+	if ( qt_wayland ) {
+	    fe = qt_wl_open_font( result, symbol ? 1 : 0 );
+	    if ( !fe )
+		return 0;
+	} else {
 	// We pass a duplicate to XftFontOpenPattern because either xft font
 	// will own the pattern after the call or the pattern will be
 	// destroyed.
@@ -1655,7 +1729,8 @@ QFontEngine *loadEngine( QFont::Script script,
 	if ( ! xftfs ) // Xft couldn't find a font?
 	    return 0;
 
-	QFontEngine *fe = new QFontEngineXft( xftfs, result, symbol ? 1 : 0 );
+	fe = new QFontEngineXft( xftfs, result, symbol ? 1 : 0 );
+	}
 	if (fp->paintdevice
 	    && QPaintDeviceMetrics(fp->paintdevice).logicalDpiY() != QPaintDevice::x11AppDpiY()) {
 	    double px;
@@ -1810,6 +1885,9 @@ static QFontEngine *loadFontConfigFont(const QFontPrivate *fp, const QFontDef &r
     // XftFontMatch calls the right ConfigSubstitute variants, but as we use
     // FcFontMatch/Sort here we have to do it manually.
     FcConfigSubstitute(0, pattern, FcMatchPattern);
+    if (qt_wayland)
+        qt_wl_default_substitute(pattern, QPaintDevice::x11AppScreen());
+    else
     XftDefaultSubstitute(QPaintDevice::x11AppDisplay(), QPaintDevice::x11AppScreen(), pattern);
 
 //     qDebug("1: pattern contains:");
@@ -1933,20 +2011,27 @@ static QFontEngine *loadFontConfigFont(const QFontPrivate *fp, const QFontDef &r
 	// add properties back in as the font selected from the list doesn't contain them.
 	addPatternProps(pattern, key, FALSE, TRUE, fp, request);
 
-	XftPattern *result =
-	    XftFontMatch( QPaintDevice::x11AppDisplay(), fp->screen, pattern, &res );
+	XftPattern *result = qt_wayland
+	    ? qt_wl_font_match( fp->screen, pattern, &res )
+	    : XftFontMatch( QPaintDevice::x11AppDisplay(), fp->screen, pattern, &res );
 	XftPatternDestroy(pattern);
 
 	// We pass a duplicate to XftFontOpenPattern because either xft font
 	// will own the pattern after the call or the pattern will be
 	// destroyed.
+	XftFont *xftfs = 0;
+	if ( qt_wayland ) {
+	    fe = result ? qt_wl_open_font( result, 0 ) : 0;
+	} else {
 	XftPattern *dup = XftPatternDuplicate( result );
-	XftFont *xftfs = XftFontOpenPattern( QPaintDevice::x11AppDisplay(), dup );
+	xftfs = XftFontOpenPattern( QPaintDevice::x11AppDisplay(), dup );
+	}
 
-	if ( !xftfs ) {
+	if ( !xftfs && !fe ) {
 	    // Xft couldn't find a font?
 	    qDebug("couldn't open fontconfigs chosen font with Xft!!!");
 	} else {
+	    if ( !fe )
 	    fe = new QFontEngineXft( xftfs, result, 0 );
 	    if (fp->paintdevice
 		&& QPaintDeviceMetrics(fp->paintdevice).logicalDpiY() != QPaintDevice::x11AppDpiY()) {
@@ -1964,25 +2049,26 @@ static QFontEngine *loadFontConfigFont(const QFontPrivate *fp, const QFontDef &r
 		FM_DEBUG( "  USE: %s", fe->fontDef.family.latin1() );
 	}
 	if (fe) {
-            QFontEngineXft *xft = (QFontEngineXft *)fe;
+            // the pattern of the engine (Xft or, on Wayland, FreeType)
+            QFontEngine *xft = fe;
             char *family;
-            if (XftPatternGetString(xft->pattern(), XFT_FAMILY, 0, &family) == XftResultMatch)
+            if (XftPatternGetString(result, XFT_FAMILY, 0, &family) == XftResultMatch)
                 xft->fontDef.family = QString::fromUtf8(family);
 
             double px;
-            if (XftPatternGetDouble(xft->pattern(), XFT_PIXEL_SIZE, 0, &px) == XftResultMatch)
+            if (XftPatternGetDouble(result, XFT_PIXEL_SIZE, 0, &px) == XftResultMatch)
                 xft->fontDef.pixelSize = qRound(px);
 
             int weight = XFT_WEIGHT_MEDIUM;
-            XftPatternGetInteger(xft->pattern(), XFT_WEIGHT, 0, &weight);
+            XftPatternGetInteger(result, XFT_WEIGHT, 0, &weight);
             xft->fontDef.weight = getXftWeight(weight);
 
             int slant = XFT_SLANT_ROMAN;
-            XftPatternGetInteger(xft->pattern(), XFT_SLANT, 0, &slant);
+            XftPatternGetInteger(result, XFT_SLANT, 0, &slant);
             xft->fontDef.italic = (slant != XFT_SLANT_ROMAN);
 
             int spacing = XFT_PROPORTIONAL;
-            XftPatternGetInteger(xft->pattern(), XFT_SPACING, 0, &spacing);
+            XftPatternGetInteger(result, XFT_SPACING, 0, &spacing);
 	    xft->fontDef.fixedPitch = spacing != XFT_PROPORTIONAL;
 
             xft->fontDef.ignorePitch = FALSE;

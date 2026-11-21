@@ -17,6 +17,7 @@ kernel/qsound_x11.cpp
 kernel/qwidget_x11.cpp
 kernel/qwidgetcreate_x11.cpp
 kernel/qfontengine_x11.cpp
+kernel/qfontengine_ft.cpp
 kernel/qeventloop_x11_glib.cpp
 kernel/qprinter_unix.cpp
 kernel/qpsprinter.cpp

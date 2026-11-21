@@ -51,6 +51,11 @@ private:
     void drawPixmap_wl( int x, int y, const QPixmap &pixmap, int sx, int sy, int sw, int sh );
     void drawTiledPixmap_wl( int x, int y, int w, int h, const QPixmap &pixmap, int sx, int sy );
     void drawTextItem_wl( int x, int y, const QTextItem &ti, int textFlags );
+    void drawGlyphsFT_wl( class QFontEngineFT *fe, int x, int y, const class QTextEngine *engine,
+			  const struct QScriptItem *si, int textFlags );
+    void drawBoxes_wl( class QFontEngineBox *fe, int x, int y, const class QTextEngine *engine,
+		       const struct QScriptItem *si, int textFlags );
+    friend class QFontEngineFT;
     friend void qwsUpdateActivePainters();
     friend void qt_draw_transformed_rect_wl( QPainter *p, int x, int y, int w, int h, bool fill );
     friend void qt_draw_background_wl( QPainter *p, int x, int y, int w, int h );

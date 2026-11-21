@@ -928,7 +928,9 @@ int main( int argc, char **argv )
     // the X resources that XftDefaultSubstitute() applies to every font
     static const char *xftres[] = { "antialias", "hinting", "hintstyle", "rgba", "lcdfilter", "autohint", "embolden", "dpi" };
     for ( unsigned i = 0; i < sizeof(xftres) / sizeof(xftres[0]); ++i ) {
-	const char *v = XGetDefault( QPaintDevice::x11AppDisplay(), "Xft", xftres[i] );
+	// no X server with the Wayland back end (QT3_PLATFORM=wayland)
+	const char *v = QPaintDevice::x11AppDisplay()
+			? XGetDefault( QPaintDevice::x11AppDisplay(), "Xft", xftres[i] ) : 0;
 	env.push_back( fmt( "Xft.%s %s", xftres[i], v ? v : "(unset)" ) );
     }
 

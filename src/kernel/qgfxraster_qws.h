@@ -201,6 +201,8 @@ public:
     virtual void setAlphaSource(unsigned char *,int);
     virtual void setAlphaSource(int,int=-1,int=-1,int=-1);
     virtual void drawGlyphs( QMemoryManager::FontID font, glyph_t *glyphs, QPoint *positions, int num_glyphs );
+    virtual void blendMask( int x, int y, int w, int h, const unsigned char *mask,
+			    int pitch, MaskFormat format, QRgb color );
 
     virtual void sync();
 

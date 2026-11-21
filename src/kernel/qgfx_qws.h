@@ -411,6 +411,16 @@ public:
 
     virtual void drawGlyphs( QMemoryManager::FontID font, glyph_t *glyphs, QPoint *positions, int num_glyphs ) = 0;
 
+    // Text (the FreeType engine of the Wayland back end): composites the
+    // pen colour through a coverage mask of w x h pixels at (x, y), as
+    // XRender's Over with a solid source does. The formats are those of
+    // QFtGlyph: MaskMono (1 bit, MSB first), MaskGray (8 bits), MaskLcd
+    // (32-bit component alpha), MaskColor (premultiplied ARGB, drawn as
+    // is). The alpha byte of a 32-bit destination is kept.
+    enum MaskFormat { MaskMono, MaskGray, MaskLcd, MaskColor };
+    virtual void blendMask( int x, int y, int w, int h, const unsigned char *mask,
+			    int pitch, MaskFormat format, QRgb color ) = 0;
+
     virtual void setClut(QRgb *,int)=0;
 
     // Save and restore pen and brush state - necessary when setting

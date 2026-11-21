@@ -11,11 +11,11 @@ MOC     ?= moc
 CXX     ?= g++
 CC      ?= gcc
 
-X11PKGS    := glib-2.0 freetype2 fontconfig xft libpng
+X11PKGS    := glib-2.0 freetype2 fontconfig xft libpng harfbuzz
 WLPKGS     := wayland-client wayland-cursor xkbcommon
 PKG_CFLAGS := $(shell pkg-config --cflags $(X11PKGS) $(WLPKGS))
 PKG_LIBS   := $(shell pkg-config --libs $(WLPKGS)) -lglib-2.0 -lpng -lz -lGL -lXmu -lXi -lXrender -lXrandr -lXcursor -lXinerama \
-              -lXft -lfontconfig -lfreetype -lXext -lX11 -lm -lSM -lICE -ldl -lpthread
+              -lXft -lharfbuzz -lfontconfig -lfreetype -lXext -lX11 -lm -lSM -lICE -ldl -lpthread
 
 SRCS    := $(shell cat $(SRCROOT)/wayland/sources-x11.txt)
 CSRCS   := $(filter %.c,$(SRCS))
@@ -115,3 +115,4 @@ $(BUILD)/bin/rt%: $(SRCROOT)/wayland/test/rt%.cpp $(LIB)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -o $@ $< -L$(BUILD)/lib -lkde3-qt -Wl,-rpath,'$$ORIGIN/../lib' -Wl,--no-undefined
 test: $(RTTESTS)
+

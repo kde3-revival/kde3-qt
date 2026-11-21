@@ -4,6 +4,10 @@
 //   rtpaint -compare DIR1 DIR2   (no display needed)
 // x-*.png must be identical (rectangles, fills, horizontal and vertical
 // lines, points, pixmaps, clipping, raster operations, bitmaps);
+// text-*.png (step 5: Xft on X11, the FreeType engine on Wayland) are
+// compared like t-*.png, and the text measurements are printed (the
+// same on both);
+// i-*.png are only reported;
 // t-*.png are compared with a tolerance: a pixel counts as different only
 // when the other image has no pixel of the same colour within 1 pixel
 // (diagonals, ellipses, arcs, wide and dashed lines are rasterised by
@@ -16,6 +20,8 @@
 #include <qwmatrix.h>
 #include <qpointarray.h>
 #include <qregion.h>
+#include <qfont.h>
+#include <qfontmetrics.h>
 #include <qdir.h>
 #include <qstringlist.h>
 #include <stdio.h>
@@ -407,6 +413,109 @@ static void transformed()
     save( pm, "t-xform" );
 }
 
+// ----------------------------------------------------------------- text
+
+static QFont pxFont( const char *family, int px, bool bold = FALSE, bool italic = FALSE )
+{
+    QFont f( family );
+    f.setPixelSize( px );
+    f.setBold( bold );
+    f.setItalic( italic );
+    return f;
+}
+
+static const char *const textSample = "Wayland ăâîșț ĂÂÎȘȚ Ąę fi AV To";
+
+static void metrics( const QFont &f )
+{
+    QFontMetrics fm( f );
+    QString s = QString::fromUtf8( textSample );
+    QRect br = fm.boundingRect( s );
+    printf( "metrics %s %dpx: ascent %d descent %d height %d leading %d width %d"
+	    " bounding %d,%d %dx%d maxWidth %d\n",
+	    f.family().latin1(), f.pixelSize(), fm.ascent(), fm.descent(), fm.height(),
+	    fm.leading(), fm.width( s ), br.x(), br.y(), br.width(), br.height(), fm.maxWidth() );
+}
+
+static void text()
+{
+    QPixmap pm = canvas( 360, 150 );
+    QPainter p( &pm );
+    QString s = QString::fromUtf8( textSample );
+    int y = 4;
+    static const struct { const char *family; int px; bool bold, italic; } fonts[] = {
+	{ "Liberation Sans", 13, FALSE, FALSE }, { "Liberation Serif", 16, FALSE, TRUE },
+	{ "Liberation Mono", 12, FALSE, FALSE }, { "Noto Sans", 11, TRUE, FALSE },
+	{ "Misc Fixed", 13, FALSE, FALSE }, { "Noto Sans", 20, FALSE, FALSE } };
+    for ( unsigned i = 0; i < sizeof(fonts) / sizeof(fonts[0]); ++i ) {
+	QFont f = pxFont( fonts[i].family, fonts[i].px, fonts[i].bold, fonts[i].italic );
+	metrics( f );
+	p.setFont( f );
+	p.setPen( i % 2 ? QColor( 20, 60, 160 ) : Qt::black );
+	QFontMetrics fm( f );
+	p.drawText( 4, y + fm.ascent(), s );
+	y += fm.lineSpacing();
+    }
+    p.end();
+    save( pm, "text-lines" );
+}
+
+static void textDecorations()
+{
+    QPixmap pm = canvas( 240, 90 );
+    QPainter p( &pm );
+    QFont f = pxFont( "Liberation Sans", 14 );
+    f.setUnderline( TRUE );
+    p.setFont( f );
+    p.setPen( QColor( 160, 0, 0 ) );
+    p.drawText( 4, 20, QString::fromUtf8( "Underline ȘȚ" ) );
+    f.setUnderline( FALSE );
+    f.setStrikeOut( TRUE );
+    p.setFont( f );
+    p.drawText( 4, 42, QString::fromUtf8( "Strike out ăî" ) );
+    f.setStrikeOut( FALSE );
+    p.setFont( f );
+    p.setClipRect( 10, 50, 100, 12 );
+    p.setPen( Qt::black );
+    p.drawText( 4, 66, QString::fromUtf8( "Clipped ÂÎ text" ) );
+    p.setClipping( FALSE );
+    p.translate( 120, 0 );
+    p.drawText( QRect( 0, 50, 110, 36 ), Qt::AlignCenter | Qt::WordBreak,
+		QString::fromUtf8( "Centered, wrapped Țară" ) );
+    p.end();
+    save( pm, "text-decorations" );
+}
+
+static void textTransformed()
+{
+    QPixmap pm = canvas( 200, 140 );
+    QPainter p( &pm );
+    p.setFont( pxFont( "Liberation Sans", 14 ) );
+    p.setPen( Qt::black );
+    p.translate( 30, 120 );
+    p.rotate( -30 );
+    p.drawText( 0, 0, QString::fromUtf8( "Rotated ăâî" ) );
+    p.resetXForm();
+    p.scale( 1.5, 1.5 );
+    p.drawText( 10, 20, QString::fromUtf8( "Scaled ȘȚ" ) );
+    p.end();
+    save( pm, "text-xform" );
+}
+
+// informational (i-*.png, not counted): with Xft, text drawn into a
+// QBitmap does not show on Xwayland (Xft's depth 1 path); the Wayland
+// engine sets the pixels with at least half coverage
+static void textBitmap()
+{
+    QBitmap bm( 120, 24, TRUE );
+    QPainter p( &bm );
+    p.setFont( pxFont( "Liberation Sans", 16 ) );
+    p.setPen( Qt::color1 );
+    p.drawText( 2, 18, QString::fromUtf8( "Mask ĂÎ" ) );
+    p.end();
+    save( bm, "i-text-bitmap" );
+}
+
 // -------------------------------------------------------------- compare
 
 static int compare( const QString &d1, const QString &d2 )
@@ -424,13 +533,17 @@ static int compare( const QString &d1, const QString &d2 )
 	b = b.convertDepth( 32 );
 	bool exact = (*it).startsWith( "x-" );
 	int w = a.width(), h = a.height();
-	int diff = 0, far = 0;
+	int diff = 0, far = 0, maxd = 0;
 	for ( int y = 0; y < h; y++ )
 	    for ( int x = 0; x < w; x++ ) {
 		QRgb p = a.pixel( x, y ) | 0xff000000, q = b.pixel( x, y ) | 0xff000000;
 		if ( p == q )
 		    continue;
 		diff++;
+		// the largest channel difference (antialiased text)
+		maxd = QMAX( maxd, QABS( qRed( p ) - qRed( q ) ) );
+		maxd = QMAX( maxd, QABS( qGreen( p ) - qGreen( q ) ) );
+		maxd = QMAX( maxd, QABS( qBlue( p ) - qBlue( q ) ) );
 		// a colour of one image without a match within 1 pixel in the other
 		bool pm = FALSE, qm = FALSE;
 		for ( int dy = -1; dy <= 1; dy++ )
@@ -445,8 +558,12 @@ static int compare( const QString &d1, const QString &d2 )
 		    far++;
 	    }
 	bool ok = exact ? diff == 0 : far * 100 <= w * h;
-	printf( "%s %s: %d different pixels, %d without a match nearby, of %d\n",
-		ok ? "PASS" : "FAIL", (*it).latin1(), diff, far, w * h );
+	if ( (*it).startsWith( "i-" ) ) {
+	    printf( "INFO %s: %d different pixels\n", (*it).latin1(), diff );
+	    continue;
+	}
+	printf( "%s %s: %d different pixels (max channel difference %d), %d without a match nearby, of %d\n",
+		ok ? "PASS" : "FAIL", (*it).latin1(), diff, maxd, far, w * h );
 	fails += !ok;
     }
     printf( "%d files, %d failed\n", (int)files.count(), fails );
@@ -480,6 +597,10 @@ int main( int argc, char **argv )
     shapes();
     widePens();
     transformed();
+    text();
+    textDecorations();
+    textTransformed();
+    textBitmap();
     printf( "done %s\n", outDir.latin1() );
     return 0;
 }

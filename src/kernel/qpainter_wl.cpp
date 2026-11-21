@@ -17,6 +17,7 @@
 ****************************************************************************/
 
 #include "qpainter.h"
+#include "qapplication.h"
 #include "qwidget.h"
 #include "qbitmap.h"
 #include "qpixmapcache.h"
@@ -29,6 +30,8 @@
 #include "qfontdata_p.h"
 #include "qpaintdevice_wl_p.h"
 #include <string.h>
+#include <stdlib.h>
+#include <limits.h>
 
 // the paint event clipping of qt_set_paintevent_clipping() (qpainter_x11.cpp)
 extern QPaintDevice *qt_wl_paintevent_device();
@@ -1064,7 +1067,186 @@ void QPainter::drawTextItem_wl( int x, int y, const QTextItem &ti, int textFlags
 	if ( !pdev->cmd( QPaintDevice::PdcDrawTextItem, this, param ) || !d->gfx )
 	    return;
     }
-    // TODO (runtime-platform step 5): the FreeType engine draws the glyphs
-    // through the QGfx; the X11 engines need a display
-    Q_UNUSED( textFlags );
+    if ( !d->gfx )
+	return;
+
+    QTextEngine *engine = ti.engine;
+    QScriptItem *si = &engine->items[ti.item];
+
+    engine->shape( ti.item );
+    QFontEngine *fe = si->fontEngine;
+    if ( !fe )
+	return;
+
+    x += si->x;
+    y += si->y;
+
+    // the Wayland font database makes FreeType and box engines only
+    if ( fe->type() == QFontEngine::Freetype )
+	drawGlyphsFT_wl( (QFontEngineFT *)fe, x, y, engine, si, textFlags );
+    else if ( fe->type() == QFontEngine::Box )
+	drawBoxes_wl( (QFontEngineBox *)fe, x, y, engine, si, textFlags );
+}
+
+// a rectangle in the pen colour, as XFillPolygon() with the pen's GC
+static void qt_wl_fill_text_rect( QPainter *p, QGfx *gfx, int x, int y, int w, int h )
+{
+    gfx->setPen( QPen::NoPen );
+    gfx->setBrush( QBrush( p->pen().color() ) );
+    qt_draw_transformed_rect_wl( p, x, y, w, h, TRUE );
+    gfx->setBrush( p->brush() );
+    gfx->setPen( p->pen() );
+}
+
+// the underline, overline and strike out lines (drawLines() of
+// qfontengine_x11.cpp)
+static void qt_wl_draw_text_lines( QPainter *p, QGfx *gfx, QFontEngine *fe, int baseline,
+				   int x1, int w, int textFlags )
+{
+    int lw = fe->lineThickness();
+    if ( textFlags & Qt::Underline ) {
+	int pos = fe->underlinePosition();
+	qt_wl_fill_text_rect( p, gfx, x1, baseline + pos, w, lw );
+    }
+    if ( textFlags & Qt::Overline ) {
+	int pos = fe->ascent() + 1;
+	if ( !pos ) pos = 1;
+	qt_wl_fill_text_rect( p, gfx, x1, baseline - pos, w, lw );
+    }
+    if ( textFlags & Qt::StrikeOut ) {
+	int pos = fe->ascent() / 3;
+	if ( !pos ) pos = 1;
+	qt_wl_fill_text_rect( p, gfx, x1, baseline - pos, w, lw );
+    }
+}
+
+void QPainter::drawBoxes_wl( QFontEngineBox *fe, int x, int y, const QTextEngine *engine,
+			     const QScriptItem *si, int textFlags )
+{
+    // QFontEngineBox::draw(): an outlined square per glyph
+    QGfx *gfx = d->gfx;
+    GlyphAttributes *glyphAttributes = engine->glyphAttributes( (QScriptItem *)si );
+    const int size = fe->size();
+    gfx->setBrush( QBrush() );
+    for ( int k = 0; k < si->num_glyphs; k++ ) {
+	if ( !glyphAttributes[k].zeroWidth )
+	    qt_draw_transformed_rect_wl( this, x + k * size, y - size + 2, size - 3, size - 3, FALSE );
+    }
+    gfx->setBrush( cbrush );
+    if ( textFlags != 0 )
+	qt_wl_draw_text_lines( this, gfx, fe, y, x, si->num_glyphs * size, textFlags );
+}
+
+/*
+  QFontEngineXft::draw() on Wayland: the glyphs at Qt's positions, each
+  composited on its own with the pen colour (the X servers with glamor,
+  Xwayland among them, composite the glyphs of a CompositeText request one
+  by one: where glyphs overlap the result is that of Xft on those servers;
+  the software renderer adds them into one mask first, which is a little
+  darker there).
+*/
+struct QWlGlyphSpec
+{
+    glyph_t glyph;
+    int x, y;			// the glyph's origin in 26.6 device coordinates
+};
+
+static void qt_wl_draw_glyph_specs( QGfx *gfx, QFontEngineFT *fe, const QWlGlyphSpec *specs, int n,
+				    QRgb color, const QRect &device )
+{
+    static const QGfx::MaskFormat formats[] = {
+	QGfx::MaskMono, QGfx::MaskGray, QGfx::MaskLcd, QGfx::MaskColor };
+    for ( int i = 0; i < n; ++i ) {
+	// the subpixel phase of the origin (fractional positioning)
+	const int phase = ( specs[i].x >> 4 ) & 3;
+	const QFtGlyph *g = fe->glyph( specs[i].glyph, TRUE, phase );
+	if ( !g->width || !g->height )
+	    continue;
+	const int gx = ( specs[i].x >> 6 ) - g->x;
+	const int gy = ( specs[i].y >> 6 ) - g->y;
+	if ( !device.intersects( QRect( gx, gy, g->width, g->height ) ) )
+	    continue;
+	gfx->blendMask( gx, gy, g->width, g->height, g->data, g->pitch,
+			formats[g->format], color );
+    }
+}
+
+void QPainter::drawGlyphsFT_wl( QFontEngineFT *fe, int x, int y, const QTextEngine *engine,
+				const QScriptItem *si, int textFlags )
+{
+    QGfx *gfx = d ? d->gfx : 0;
+    if ( !gfx || !si->num_glyphs )
+	return;
+
+    const int xorig = x;
+    const int yorig = y;
+
+    GlyphAttributes *glyphAttributes = engine->glyphAttributes( (QScriptItem *)si );
+
+    QFontEngineFT *fnt = fe;
+    bool transform = FALSE;
+    const double scale = fe->scale();
+    if ( txop >= TxScale || scale < 0.9999 || scale > 1.001 ) {
+	// as QFontEngineXft: a font with the painter's matrix; Xft draws
+	// what it cannot transform into an image and transforms that, here
+	// the untransformed glyphs are drawn at the transformed positions
+	FT_Face face = fe->lockFace();
+	bool can_scale = face && ( face->face_flags & FT_FACE_FLAG_SCALABLE );
+	double size = ( m11()*m22() - m12()*m21() ) * scale * scale
+		      * fe->fontDef.pixelSize * fe->fontDef.pixelSize;
+	if ( size > 256*256 || scale < .9999 || scale > 1.001 )
+	    can_scale = FALSE;
+	if ( can_scale ) {
+	    QFontEngineFT *t = fe->transformedEngine( m11()*scale, -m21()*scale,
+						      -m12()*scale, m22()*scale );
+	    if ( t )
+		fnt = t;
+	}
+	transform = TRUE;
+    } else if ( txop == TxTranslate ) {
+	map( x, y, &x, &y );
+    }
+
+    glyph_t *glyphs = engine->glyphs( (QScriptItem *)si );
+    advance_t *advances = engine->advances( (QScriptItem *)si );
+    qoffset_t *offsets = engine->offsets( (QScriptItem *)si );
+
+    if ( textFlags != 0 )
+	qt_wl_draw_text_lines( this, gfx, fe, yorig, xorig, si->width, textFlags );
+
+    if ( si->isSpace )
+	return;
+
+    QRect device( 0, 0, pdev->metric( QPaintDeviceMetrics::PdmWidth ),
+		  pdev->metric( QPaintDeviceMetrics::PdmHeight ) );
+    const QRgb color = cpen.color().rgb();
+    const bool rtl = si->analysis.bidiLevel % 2;
+    QWlGlyphSpec specs[64];
+    int nspecs = 0;
+    for ( int k = 0; k < si->num_glyphs; ++k ) {
+	const int i = rtl ? si->num_glyphs - 1 - k : k;
+	int xp = x;
+	int yp = y;
+	x += advances[i];
+	if ( si->hasPositioning ) {
+	    if ( glyphAttributes[i].zeroWidth )
+		continue;
+	    xp += offsets[i].x;
+	    yp += offsets[i].y;
+	}
+	if ( transform )
+	    map( xp, yp, &xp, &yp );
+	// as the short coordinates of XftGlyphSpec
+	if ( xp >= SHRT_MAX || xp <= SHRT_MIN || yp >= SHRT_MAX || yp <= SHRT_MIN )
+	    continue;
+	specs[nspecs].glyph = glyphs[i];
+	specs[nspecs].x = xp << 6;
+	specs[nspecs].y = yp << 6;
+	if ( ++nspecs == 64 ) {
+	    qt_wl_draw_glyph_specs( gfx, fnt, specs, nspecs, color, device );
+	    nspecs = 0;
+	}
+    }
+    if ( nspecs )
+	qt_wl_draw_glyph_specs( gfx, fnt, specs, nspecs, color, device );
 }

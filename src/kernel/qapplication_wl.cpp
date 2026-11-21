@@ -1790,6 +1790,12 @@ void qt_init_wl( int *, char ** )
     outgoing.setAutoDelete( TRUE );
     qt_fbdpy = new QWSDisplay;
 
+    // fonts: fontconfig and the FreeType engine (qfontengine_ft.cpp), the
+    // fontconfig code of the X11 font database without the X server
+    extern bool qt_has_xft;
+    extern bool qt_ft_init();
+    qt_has_xft = qt_ft_init();
+
     QColor::initialize();
     QFont::initialize();
     QCursor::initialize();

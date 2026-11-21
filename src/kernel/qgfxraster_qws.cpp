@@ -1176,11 +1176,6 @@ void QGfxRasterBase::fixClip()
     update_clip();
 }
 
-struct _XRegion {
-    int numRects;
-    QMemArray<QRect> rects;
-    // ... etc.
-};
 
 /*!
   \internal
@@ -1193,23 +1188,26 @@ struct _XRegion {
 
 void QGfxRasterBase::update_clip()
 {
-    _XRegion* wr = (_XRegion*) widgetrgn.handle();
-    _XRegion* cr = (_XRegion*) cliprgn.handle();
+    // QRegion is the X11 one: its rectangles through qt_region_rects()
+    // (QRegion::handle() is an Xlib Region there)
+    int wn, cn;
+    const QRect *wrects = qt_region_rects( widgetrgn, &wn );
+    const QRect *crects = qt_region_rects( cliprgn, &cn );
 
-    if ( wr->numRects==0) {
+    if ( wn==0) {
 	// Widget not visible
 	ncliprect = 0;
 	delete [] cliprect;
 	cliprect = 0;
 	clipbounds = QRect();
-    } else if ( wr->numRects==1 && (!regionClip || cr->numRects==1) ) {
+    } else if ( wn==1 && (!regionClip || cn==1) ) {
 	// fastpath: just simple rectangles (90% of cases)
 	QRect setrgn;
 
 	if(regionClip) {
-	    setrgn=wr->rects[0].intersect(cr->rects[0]);
+	    setrgn=wrects[0].intersect(crects[0]);
 	} else {
-	    setrgn=wr->rects[0];
+	    setrgn=wrects[0];
 	}
 
 	if ( setrgn.isEmpty() ) {
@@ -1244,12 +1242,12 @@ void QGfxRasterBase::update_clip()
 	clipbounds = sr.intersect(setrgn.boundingRect());
 
 	// Convert to simple array for speed
-	_XRegion* cr = (_XRegion*) setrgn.handle();
-	const QArray<QRect> &a = cr->rects;
+	int sn;
+	const QRect *srects = qt_region_rects( setrgn, &sn );
 	delete [] cliprect;
-	cliprect = new QRect[cr->numRects];
-	memcpy( cliprect, a.data(), cr->numRects*sizeof(QRect) );
-	ncliprect = cr->numRects;
+	cliprect = new QRect[sn];
+	memcpy( cliprect, srects, sn*sizeof(QRect) );
+	ncliprect = sn;
     }
     clipcursor = 0;
     clipDirty = FALSE;

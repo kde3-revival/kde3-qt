@@ -148,6 +148,10 @@ private:
 #elif defined(Q_WS_WIN)
     friend class QETWidget;
 #endif
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+    // the Wayland back end (QGfxRaster) reads the rectangles in place
+    friend const QRect *qt_region_rects( const QRegion &, int *count );
+#endif
 
 };
 

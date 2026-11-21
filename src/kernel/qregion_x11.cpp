@@ -2875,6 +2875,19 @@ struct _XRegion {
 };
 
 
+#if defined(QT_WL_BACKEND)
+/*
+  The rectangles of the region (y-x banded) and their number, without a
+  copy, for the QGfx of the Wayland back end; valid while the region is
+  not changed.
+*/
+const QRect *qt_region_rects( const QRegion &r, int *count )
+{
+    *count = r.data->region->numRects;
+    return r.data->region->rects.data();
+}
+#endif
+
 void QRegion::updateX11Region() const
 {
     data->rgn = XCreateRegion();

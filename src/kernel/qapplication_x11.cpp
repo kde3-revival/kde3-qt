@@ -261,6 +261,7 @@ Atom		qt_net_wm_name		= 0;
 Atom		qt_net_wm_icon_name	= 0;
 Atom		qt_net_virtual_roots	= 0;
 Atom		qt_net_workarea		= 0;
+Atom		qt_kde_net_reserved_screens = 0;
 Atom		qt_net_wm_state		= 0;
 Atom		qt_net_wm_state_modal	= 0;
 Atom		qt_net_wm_state_max_v	= 0;
@@ -1980,6 +1981,7 @@ void qt_init_internal( int *argcptr, char **argv,
 	qt_x11_intern_atom( "_NET_SUPPORTED", &qt_net_supported );
 	qt_x11_intern_atom( "_NET_VIRTUAL_ROOTS", &qt_net_virtual_roots );
 	qt_x11_intern_atom( "_NET_WORKAREA", &qt_net_workarea );
+	qt_x11_intern_atom( "_KDE_NET_RESERVED_SCREENS", &qt_kde_net_reserved_screens );
 	qt_x11_intern_atom( "_NET_WM_STATE", &qt_net_wm_state );
 	qt_x11_intern_atom( "_NET_WM_STATE_MODAL", &qt_net_wm_state_modal );
 	qt_x11_intern_atom( "_NET_WM_STATE_MAXIMIZED_VERT", &qt_net_wm_state_max_v );
@@ -3496,6 +3498,22 @@ int QApplication::x11ProcessEvent( XEvent* event )
 		qt_get_net_virtual_roots();
 	    } else if ( event->xproperty.atom == qt_net_workarea ) {
 		qt_desktopwidget_update_workarea();
+	    } else if ( event->xproperty.atom == qt_kde_net_reserved_screens ) {
+		// monitors taken out of (or given back to) the desktop
+		QDesktopWidget *dw = desktop();
+		if ( dw->isVirtualDesktop() ) {
+		    int oldCount = dw->numScreens();
+		    QRect *old = new QRect[ oldCount ];
+		    for ( int i = 0; i < oldCount; ++i )
+			old[i] = dw->screenGeometry( i );
+		    int changed = qt_desktopwidget_screens_changed( dw->d, TRUE,
+								    old, oldCount );
+		    delete [] old;
+		    if ( changed >= 0 ) {
+			emit dw->resized( changed );
+			emit dw->workAreaResized( changed );
+		    }
+		}
 	    }
 	} else if ( widget ) {
 	    widget->translatePropertyEvent(event);

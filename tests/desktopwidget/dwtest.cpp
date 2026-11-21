@@ -93,6 +93,16 @@ static const Step steps[] = {
     { "xrandr --setmonitor T 400/100x300/100+0+600 none",
       "800x900+800+0 800x900+0+0 400x300+0+600", TRUE },
     { "xrandr --delmonitor T", "800x900+800+0 800x900+0+0", TRUE },
+    // KWin reserves R (it shows another computer): not a screen any more
+    { "xprop -root -f _KDE_NET_RESERVED_SCREENS 32c"
+      " -set _KDE_NET_RESERVED_SCREENS 800,0,800,900",
+      "800x900+0+0", TRUE },
+    // reserving everything would leave no screen: nothing is left out
+    { "xprop -root -f _KDE_NET_RESERVED_SCREENS 32c"
+      " -set _KDE_NET_RESERVED_SCREENS 0,0,1600,900",
+      "800x900+800+0 800x900+0+0", TRUE },
+    { "xprop -root -remove _KDE_NET_RESERVED_SCREENS",
+      "800x900+800+0 800x900+0+0", FALSE },
     // nothing changes: no signal
     { "xrandr --output default --primary", "800x900+800+0 800x900+0+0", FALSE },
     // the root window shrinks

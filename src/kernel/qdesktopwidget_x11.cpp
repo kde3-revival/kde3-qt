@@ -199,6 +199,62 @@ static int qt_xrandr_monitor_rects( QRect **rects )
 }
 #endif // QT_XRANDR_MONITORS
 
+// defined in qapplication_x11.cpp
+extern Atom qt_kde_net_reserved_screens;
+
+/*
+  _KDE_NET_RESERVED_SCREENS on the root window lists rectangles (x, y,
+  width, height as CARDINALs) of monitors that are not part of the
+  local desktop: KWin sets it for a monitor that shows another
+  computer's desktop.  The screens inside one of them are left out of
+  \a rects (\a count entries, compacted in place); returns the new
+  count.  Nothing is left out if that would leave no screen.
+*/
+static int qt_remove_reserved_screens( QRect *rects, int count )
+{
+    if ( !qt_kde_net_reserved_screens || count < 2 )
+	return count;
+    Atom type;
+    int format;
+    unsigned long nitems, after;
+    unsigned char *data = 0;
+    if ( XGetWindowProperty( QPaintDevice::x11AppDisplay(),
+			     QPaintDevice::x11AppRootWindow(),
+			     qt_kde_net_reserved_screens, 0, 64, False,
+			     XA_CARDINAL, &type, &format, &nitems, &after,
+			     &data ) != Success || type != XA_CARDINAL ||
+	 format != 32 || nitems < 4 ) {
+	if ( data )
+	    XFree( data );
+	return count;
+    }
+    long *v = (long *) data;
+    int reserved = (int) nitems / 4;
+    bool *drop = new bool[ count ];
+    int left = 0;
+    for ( int i = 0; i < count; ++i ) {
+	drop[i] = FALSE;
+	for ( int r = 0; r < reserved && !drop[i]; ++r ) {
+	    QRect res( (int) v[4 * r], (int) v[4 * r + 1],
+		       (int) v[4 * r + 2], (int) v[4 * r + 3] );
+	    drop[i] = res.isValid() && res.contains( rects[i] );
+	}
+	if ( !drop[i] )
+	    ++left;
+    }
+    XFree( data );
+    if ( left == 0 || left == count ) {
+	delete [] drop;
+	return count;
+    }
+    int n = 0;
+    for ( int i = 0; i < count; ++i )
+	if ( !drop[i] )
+	    rects[n++] = rects[i];
+    delete [] drop;
+    return n;
+}
+
 void QDesktopWidgetPrivate::init()
 {
     // Wayland (qwindowsystem_wayland.cpp): the screens are the outputs
@@ -220,6 +276,7 @@ void QDesktopWidgetPrivate::init()
     // (Zaphod mode) each one is a Qt screen as before.
     if ( ScreenCount( dpy ) == 1 ) {
 	int n = qt_xrandr_monitor_rects( &rects );
+	n = qt_remove_reserved_screens( rects, n );
 	if ( n > 0 ) {
 	    use_xinerama = TRUE;
 	    defaultScreen = 0;
@@ -330,6 +387,8 @@ void QDesktopWidgetPrivate::initScreens( Display *dpy )
 #ifndef QT_NO_XINERAMA
     if (xinerama_screeninfo)
 	XFree(xinerama_screeninfo);
+    if ( use_xinerama )
+	screenCount = qt_remove_reserved_screens( rects, screenCount );
 #endif // QT_NO_XINERAMA
 
 }

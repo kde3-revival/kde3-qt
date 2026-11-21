@@ -1,13 +1,13 @@
 """wltest under a headless GNOME Shell, driven like a user would:
    run-headless.sh scenario.py <wltest> <screenshot dir> [section...]
-Sections: pointer keyboard wheel popups frame cursor clipboard close (all by
-default).  Prints PASS/FAIL per check; screenshots go to the given dir."""
+Sections: pointer keyboard wheel popups frame cursor clipboard dnd close (all
+by default).  Prints PASS/FAIL per check; screenshots go to the given dir."""
 import os, re, subprocess, sys, time
 from wldrive import App, Driver, check
 
 PROG, SHOTS = sys.argv[1], sys.argv[2]
 SECTIONS = sys.argv[3:] or ['pointer', 'keyboard', 'wheel', 'popups', 'frame', 'cursor',
-                            'clipboard', 'close']
+                            'clipboard', 'dnd', 'close']
 os.makedirs(SHOTS, exist_ok=True)
 fails = 0
 
@@ -281,6 +281,96 @@ if 'clipboard' in SECTIONS:
     d.key('End')
     d.key('ctrl+v')
     ok(got(app, 'TEXT: .*copiere din doi$') is not None, 'paste back the other client\'s text')
+
+if 'dnd' in SECTIONS:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+    w = Win(d, app, ((w.sx + 100, w.sy + 200), (640, 400)))
+    # inside one process: the drag label onto the drop label
+    app.mark()
+    d.drag(*w.at('drag'), *w.at('drop'), steps=25)
+    ok(got(app, r'DROP: drop action \d+ formats (.*)') is not None,
+       'drag and drop inside one process: the drop label gets the drop')
+    ok(got(app, r'DROP-URIS: file:///tmp/qt3-dnd-test.txt') is not None, '... a URI list')
+    ok(got(app, r'DROP-TEXT: trage și lasă') is not None, '... UTF-8 text')
+    ok(got(app, r'DROP-IMAGE: 16x8') is not None, '... a PNG image')
+    m = got(app, r'DRAG: done moved=(\d) target=(\S+)')
+    ok(m is not None and m.group(2) == 'drop', 'the source learns the target (%s)'
+       % (m.group(0) if m else '-'))
+    shot(d, '17-dnd-local.png')
+
+    # a GTK 4 client: drags both ways
+    gtk = App(['python3', os.path.join(HERE, 'gtkdnd.py')], {}, log='gtk.log')
+    gg = {}
+    for i in range(2):
+        m = got(gtk, r'GTK-GEOM (\w+) (-?\d+) (-?\d+) (\d+) (\d+)', 10)
+        if m:
+            gg[m.group(1)] = tuple(int(v) for v in m.groups()[1:])
+    time.sleep(0.5)
+    def gtk_origin(points):
+        for (x, y) in points:
+            d.move(1, 1); time.sleep(0.2)
+            since = gtk.mark()
+            d.move(x, y)
+            try:
+                m = gtk.expect(r'GTK-ENTER (-?\d+) (-?\d+)', 1.0, since)
+                return (x - int(m.group(1)), y - int(m.group(2)))
+            except AssertionError:
+                pass
+        return None
+    go = gtk_origin(((640, 400), (600, 380)))
+    ok(go is not None and 'dst' in gg, 'the GTK client runs (window at %s)' % (go,))
+    if go and 'dst' in gg:
+        # out of the way of wltest's drag and drop labels: to the top right
+        hx, hy = go[0] + gg['dst'][0] + 20, go[1] + 4
+        nx = 1280 - 440
+        d.drag(hx, hy, hx + (nx - go[0]), hy + (60 - go[1]), steps=15)
+        time.sleep(0.6)
+        go = gtk_origin(((nx + 150, 60 + 80), (nx + 200, 60 + 100)))
+    if go and 'dst' in gg:
+        gx, gy, gw, gh = gg['dst']
+        app.mark()
+        d.drag(*w.at('drag'), go[0] + gx + gw // 2, go[1] + gy + gh // 2, steps=30)
+        m = got(gtk, r'GTK-DROP: (\w+) (.*)')
+        ok(m is not None and 'qt3-dnd-test.txt' in m.group(2),
+           'Qt -> GTK: GTK gets the drop (%s)' % (m.group(0) if m else '-'))
+        m = got(app, r'DRAG: done moved=(\d) target=(\S+)')
+        ok(m is not None, 'Qt -> GTK: the drag ends in the source (%s)' % (m.group(0) if m else '-'))
+        shot(d, '18-dnd-qt-to-gtk.png')
+        sx_, sy_, sw_, sh_ = gg['src']
+        app.mark()
+        d.drag(go[0] + sx_ + sw_ // 2, go[1] + sy_ + sh_ // 2, *w.at('drop'), steps=30)
+        ok(got(app, r'DROP-URIS: file:///tmp/gtk-dnd-file.txt') is not None,
+           'GTK -> Qt: a file (text/uri-list)')
+        ok(got(app, r'DROP-TEXT: (/tmp/gtk-dnd-file.txt|din GTK ăâ)$') is not None,
+           'GTK -> Qt: text (text/plain;charset=utf-8)')
+        m = got(gtk, r'GTK-DRAG: end delete=(\d)')
+        ok(m is not None, 'GTK -> Qt: the GTK drag ends (%s)' % (m.group(0) if m else '-'))
+        shot(d, '19-dnd-gtk-to-qt.png')
+    gtk.close()
+    time.sleep(0.5)
+
+    # two Qt processes: the second one's drag label onto the first one's
+    # drop label and line edit
+    app2 = App([PROG], env, log='app2-dnd.log')
+    got(app2, 'STARTED', 10)
+    time.sleep(1.0)
+    wb = Win(d, app2, ((640, 400), (300, 300), (1000, 600)))
+    tx, ty = 1280 - wb.fw + 30, 800 - wb.fh + 10       # mostly off the first one
+    d.drag(wb.sx + 250, wb.sy + 12, wb.sx + 250 + tx - wb.sx, wb.sy + 12 + ty - wb.sy, steps=15)
+    time.sleep(0.6)
+    wb = Win(d, app2, ((tx + 200, ty + 150), (tx + 100, ty + 100)))
+    w = Win(d, app, ((w.sx + 60, w.sy + 100),))
+    app.mark()
+    d.drag(*wb.at('drag', 0.3), *w.at('drop', 0.2), steps=30)
+    ok(got(app, r'DROP-TEXT: trage și lasă') is not None,
+       'Qt -> Qt between processes: text through the compositor')
+    ok(got(app, r'DROP-IMAGE: 16x8') is not None, 'Qt -> Qt between processes: an image')
+    m = got(app2, r'DRAG: done moved=(\d) target=(\S+)')
+    ok(m is not None and m.group(2) == '-', 'the source of the other process: no local target (%s)'
+       % (m.group(0) if m else '-'))
+    shot(d, '20-dnd-two-qt.png')
+    app2.close()
+    time.sleep(0.5)
 
 if 'close' in SECTIONS:
     w = Win(d, app, ((w.sx + 100, w.sy + 200), (640, 400)))

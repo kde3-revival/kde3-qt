@@ -256,6 +256,10 @@ private:
 #if defined(Q_WS_X11)
     void createCursors();
 #endif
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+    // Qt itself: the Wayland back end (non-virtual, no data)
+#include "qdnd_wl_decl.h"
+#endif
 
     QWidget * dragSource;
     QWidget * dropWidget;

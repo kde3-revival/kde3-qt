@@ -805,6 +805,15 @@ static QGuardedPtr<QWidget> *mouseInWidget = 0;
 static QGuardedPtr<QWidget> *activeBeforePopup = 0; // focus handling with popups
 static QWidget *wl_button_down = 0;		// widget got last button-down
 
+// A drag (qdnd_wl.cpp) took the pointer with a button down: the compositor
+// keeps the release, as the X11 drag manager eats it
+void qt_wl_drag_ended()
+{
+    mouse_state &= ~Qt::MouseButtonMask;
+    wl_button_down = 0;
+    qt_pressGrab = 0;
+}
+
 class QETWidgetWl : public QWidget		// event translator widget
 {
 public:

@@ -15,3 +15,4 @@ kernel/qwsdefaultdecoration_qws.cpp
 kernel/qwsmanager_qws.cpp
 kernel/qwsdecoration_wayland.cpp
 kernel/qclipboard_wl.cpp
+kernel/qdnd_wl.cpp

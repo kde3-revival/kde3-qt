@@ -54,6 +54,7 @@
 #include "qcursor.h"
 
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 // conflict resolution
 
@@ -1041,6 +1042,7 @@ void QDragManager::updateCursor()
 
 void QDragManager::cancel( bool deleteSource )
 {
+    QT_WL_DISPATCH( return cancel_wl( deleteSource ) );
     killTimer( heartbeat );
     heartbeat = -1;
     if ( object ) {
@@ -1568,6 +1570,7 @@ static QByteArray qt_xdnd_obtain_data( const char *format )
 */
 bool qt_dnd_enable( QWidget* w, bool on )
 {
+    QT_WL_DISPATCH( return TRUE );	// every surface takes drags
     w = w->topLevelWidget();
 
     if ( on ) {
@@ -1618,8 +1621,12 @@ bool qt_dnd_enable( QWidget* w, bool on )
     \sa format() QByteArray::size()
 */
 
+extern QByteArray qt_wl_drop_data( const char *format );	// qdnd_wl.cpp
+extern const char *qt_wl_drop_format( int n );
+
 QByteArray QDropEvent::encodedData( const char *format ) const
 {
+    QT_WL_DISPATCH( return qt_wl_drop_data( format ) );
     if ( qt_motifdnd_active )
 	return qt_motifdnd_obtain_data( format );
     return qt_xdnd_obtain_data( format );
@@ -1639,6 +1646,7 @@ QByteArray QDropEvent::encodedData( const char *format ) const
 
 const char* QDropEvent::format( int n ) const
 {
+    QT_WL_DISPATCH( return qt_wl_drop_format( n ) );
     if ( qt_motifdnd_active )
 	return qt_motifdnd_format( n );
 
@@ -1657,6 +1665,7 @@ const char* QDropEvent::format( int n ) const
 
 bool QDragManager::drag( QDragObject * o, QDragObject::DragMode mode )
 {
+    QT_WL_DISPATCH( return drag_wl( o, mode ) );
     if ( object == o || !o || !o->parent() )
 	return FALSE;
 
@@ -1750,6 +1759,7 @@ bool QDragManager::drag( QDragObject * o, QDragObject::DragMode mode )
 
 void QDragManager::updatePixmap()
 {
+    QT_WL_DISPATCH( return );		// the icon is set when the drag starts
     if ( qt_xdnd_deco ) {
 	QPixmap pm;
 	QPoint pm_hot(default_pm_hotx,default_pm_hoty);

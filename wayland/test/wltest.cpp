@@ -20,6 +20,9 @@
 #include <qscrollbar.h>
 #include <qclipboard.h>
 #include <qtooltip.h>
+#include <qdragobject.h>
+#include <qimage.h>
+#include <qpainter.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "wltest.h"
@@ -29,6 +32,105 @@ static void say( const QString &s )
     printf( "%s\n", s.utf8().data() );
     fflush( stdout );
 }
+
+// Drag and drop: a source with a URI list, UTF-8 text and a PNG image
+// (DRAG: lines), a target that takes them (DROP: lines)
+class MultiDrag : public QDragObject
+{
+public:
+    MultiDrag( QWidget *src ) : QDragObject( src, "multidrag" ) {
+	QPixmap pm( 24, 24 );
+	pm.fill( Qt::red );
+	setPixmap( pm, QPoint( 12, 12 ) );
+    }
+    const char *format( int i ) const {
+	static const char *f[] = { "text/uri-list", "text/plain;charset=UTF-8", "image/png", 0 };
+	return i >= 0 && i < 3 ? f[i] : 0;
+    }
+    QByteArray encodedData( const char *fmt ) const {
+	QByteArray d;
+	QCString s;
+	if ( !qstrcmp( fmt, "text/uri-list" ) )
+	    s = "file:///tmp/qt3-dnd-test.txt\r\n";
+	else if ( !qstrnicmp( fmt, "text/plain", 10 ) )
+	    s = QString::fromUtf8( "trage și lasă" ).utf8();
+	else if ( !qstrcmp( fmt, "image/png" ) ) {
+	    QImage img( 16, 8, 32 );
+	    img.fill( qRgb( 0, 128, 255 ) );
+	    QImageDrag drag( img );
+	    return drag.encodedData( "image/png" );
+	}
+	d.duplicate( s.data(), s.length() );
+	return d;
+    }
+};
+
+class DragLabel : public QLabel
+{
+public:
+    DragLabel( QWidget *parent ) : QLabel( QString::fromUtf8( "Trage-mă" ), parent, "drag" ),
+				   pressed( FALSE ) {
+	setFrameStyle( QFrame::Panel | QFrame::Raised );
+	setAlignment( AlignCenter );
+    }
+protected:
+    void mousePressEvent( QMouseEvent *e ) { pressed = TRUE; start = e->pos(); }
+    void mouseReleaseEvent( QMouseEvent * ) { pressed = FALSE; }
+    void mouseMoveEvent( QMouseEvent *e ) {
+	if ( !pressed || ( e->pos() - start ).manhattanLength() < QApplication::startDragDistance() )
+	    return;
+	pressed = FALSE;
+	say( "DRAG: start" );
+	MultiDrag *d = new MultiDrag( this );
+	bool moved = d->drag();
+	QWidget *t = QDragObject::target();
+	say( QString( "DRAG: done moved=%1 target=%2" ).arg( moved ? 1 : 0 )
+	     .arg( t ? t->name() : "-" ) );
+    }
+private:
+    bool pressed;
+    QPoint start;
+};
+
+class DropLabel : public QLabel
+{
+public:
+    DropLabel( QWidget *parent ) : QLabel( QString::fromUtf8( "Lasă aici" ), parent, "drop" ) {
+	setFrameStyle( QFrame::Panel | QFrame::Sunken );
+	setAlignment( AlignCenter );
+	setAcceptDrops( TRUE );
+    }
+protected:
+    void dragEnterEvent( QDragEnterEvent *e ) {
+	bool ok = QUriDrag::canDecode( e ) || QTextDrag::canDecode( e ) || QImageDrag::canDecode( e );
+	say( QString( "DROP: enter %1 action %2" ).arg( ok ? "accept" : "refuse" ).arg( e->action() ) );
+	e->accept( ok );
+	setPaletteBackgroundColor( ok ? Qt::green : Qt::red );
+    }
+    void dragLeaveEvent( QDragLeaveEvent * ) {
+	say( "DROP: leave" );
+	unsetPalette();
+    }
+    void dropEvent( QDropEvent *e ) {
+	unsetPalette();
+	QStringList fmts;
+	for ( int i = 0; e->format( i ); i++ )
+	    fmts << e->format( i );
+	say( QString( "DROP: drop action %1 formats %2" ).arg( e->action() ).arg( fmts.join( "," ) ) );
+	QStrList uris;
+	if ( QUriDrag::decode( e, uris ) )
+	    say( QString( "DROP-URIS: %1" ).arg( uris.first() ) );
+	QString text;
+	QCString plain = "plain";		// text/plain*, not the URI list
+	if ( QTextDrag::decode( e, text, plain ) )
+	    say( "DROP-TEXT: " + text.stripWhiteSpace() );
+	QImage img;
+	if ( QImageDrag::decode( e, img ) )
+	    say( QString( "DROP-IMAGE: %1x%2" ).arg( img.width() ).arg( img.height() ) );
+	e->accept();
+	setText( text.isEmpty() ? QString( uris.first() ) : text.stripWhiteSpace() );
+    }
+};
 
 Window::Window() : QMainWindow( 0, "wltest" )
 {
@@ -96,6 +198,10 @@ Window::Window() : QMainWindow( 0, "wltest" )
     new QCheckBox( "Check me", row, "check" );
     QSlider *slider = new QSlider( 0, 100, 10, 30, Qt::Horizontal, row, "slider" );
     connect( slider, SIGNAL(valueChanged(int)), this, SLOT(sliderMoved(int)) );
+    QHBox *dnd = new QHBox( box );
+    dnd->setSpacing( 6 );
+    new DragLabel( dnd );
+    new DropLabel( dnd );
     setCentralWidget( box );
     statusBar()->message( "Ready" );
     edit_->setFocus();
@@ -167,7 +273,8 @@ void Window::printGeometry()
     QRect f = frameGeometry(), g = geometry();
     say( QString( "GEOM: frame %1 %2 %3 %4" ).arg( g.x() - f.x() ).arg( g.y() - f.y() )
 	 .arg( f.width() ).arg( f.height() ) );
-    const char *names[] = { "add", "clear", "popup", "edit", "list", "combo", "check", "slider", 0 };
+    const char *names[] = { "add", "clear", "popup", "edit", "list", "combo", "check", "slider", "drag",
+			    "drop", 0 };
     for ( int i = 0; names[i]; i++ ) {
 	QWidget *w = (QWidget*)child( names[i], "QWidget" );
 	if ( !w ) continue;

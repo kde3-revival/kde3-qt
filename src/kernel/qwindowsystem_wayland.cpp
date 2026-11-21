@@ -149,6 +149,7 @@ struct QWlDisplay {
     int mods;                   // Qt modifier state (ShiftButton...)
     uint ptr_serial, input_serial, enter_serial;
     uint grab_serial;           // last button or key press
+    uint press_serial;          // last button press (drags start with it)
     uint shape;                 // current cursor shape (0: hidden)
     int custom;                 // or the id of a bitmap cursor (0: none)
     wl_cursor_theme *ctheme;    // without cursor-shape-v1: the cursor theme
@@ -159,6 +160,7 @@ struct QWlDisplay {
     uint swallowed[8];          // keys eaten by a compose sequence (no release)
     wl_data_device_manager *ddm;
     wl_data_device *ddev;
+    QWlWindow *dndwin;          // a drag is over it
     xkb_keymap *keymap;
     xkb_state *xkbstate;
     int repeat_rate, repeat_delay;
@@ -606,6 +608,7 @@ static void unmap_window( QWlWindow *win )
 	if ( it.current()->parent == win && it.current()->mapped )
 	    unmap_window( it.current() );
     if ( wl->ptrwin == win ) wl->ptrwin = 0;
+    if ( wl->dndwin == win ) wl->dndwin = 0;
     if ( wl->keywin == win ) wl->keywin = 0;
     if ( win->frame_cb ) { wl_callback_destroy( win->frame_cb ); win->frame_cb = 0; }
     if ( win->deco ) { zxdg_toplevel_decoration_v1_destroy( win->deco ); win->deco = 0; }
@@ -1164,7 +1167,7 @@ static void pointer_button( void *, wl_pointer *, uint32_t serial, uint32_t,
     if ( state == WL_POINTER_BUTTON_STATE_PRESSED ) {
 	// popup grabs need the serial of the press (mutter: the implicit
 	// grab's serial), not of a later enter or release
-	wl->grab_serial = serial;
+	wl->grab_serial = wl->press_serial = serial;
 	wl->buttons |= b;
     } else {
 	wl->buttons &= ~b;
@@ -1635,18 +1638,9 @@ static QCString qt_format_for( const char *mime )
     return m;
 }
 
-// The compositor wants our data for another client
-static void selection_send( QWlSelection *sel, const char *mime, int fd )
+// The data of a selection or a drag to another client
+static void write_data( int fd, const QByteArray &data )
 {
-    QMimeSource *src = qt_clipboard_source( sel->mode );
-    QByteArray data;
-    if ( src ) {
-	QCString f = qt_format_for( mime );
-	data = src->encodedData( f );
-	if ( data.isEmpty() && f.left( 10 ) == "text/plain" )
-	    data = src->encodedData( "text/plain" );
-    }
-    WLDBG( "%s: send %s, %d bytes", sel->mode ? "primary" : "clipboard", mime, data.size() );
     // the reader is another client: blocking writes are fine
     fcntl( fd, F_SETFL, fcntl( fd, F_GETFL ) & ~O_NONBLOCK );
     uint done = 0;
@@ -1659,6 +1653,28 @@ static void selection_send( QWlSelection *sel, const char *mime, int fd )
 	done += n;
     }
     close( fd );
+}
+
+// The data of a source in the type the other client asked for (a text
+// alias: the text of the source)
+static QByteArray source_data( QMimeSource *src, const char *mime )
+{
+    QByteArray data;
+    if ( src ) {
+	QCString f = qt_format_for( mime );
+	data = src->encodedData( f );
+	if ( data.isEmpty() && f.left( 10 ) == "text/plain" )
+	    data = src->encodedData( "text/plain" );
+    }
+    return data;
+}
+
+// The compositor wants our data for another client
+static void selection_send( QWlSelection *sel, const char *mime, int fd )
+{
+    QByteArray data = source_data( qt_clipboard_source( sel->mode ), mime );
+    WLDBG( "%s: send %s, %d bytes", sel->mode ? "primary" : "clipboard", mime, data.size() );
+    write_data( fd, data );
 }
 
 static void selection_lost( QWlSelection *sel )
@@ -1769,6 +1785,8 @@ bool qt_wl_has_primary()
     return wl_pdev != 0;
 }
 
+static QByteArray receive_data( void *offer, bool primary, QStrList *mimes, const char *fmt );
+
 // The selection of another client as a QMimeSource
 class QWlOfferSource : public QMimeSource
 {
@@ -1786,19 +1804,26 @@ private:
 
 QByteArray QWlOfferSource::encodedData( const char *fmt ) const
 {
-    QByteArray res;
     if ( !sel->offer || !sel->mimes )
-	return res;
+	return QByteArray();
+    return receive_data( sel->offer, sel->mode, sel->mimes, fmt );
+}
+
+// Read the data of an offer (selection, primary selection or drag) in the
+// type asked for, or a text alias of it, through a pipe
+static QByteArray receive_data( void *offer, bool primary, QStrList *mimes, const char *fmt )
+{
+    QByteArray res;
     // the offered type: as asked, or a text alias of it
     const char *mime = 0;
-    for ( const char *m = sel->mimes->first(); m && !mime; m = sel->mimes->next() )
+    for ( const char *m = mimes->first(); m && !mime; m = mimes->next() )
 	if ( !qstricmp( m, fmt ) )
 	    mime = m;
     if ( !mime && !qstrnicmp( fmt, "text/plain", 10 ) ) {
 	bool utf8 = QCString( fmt ).lower().contains( "utf-8" ) || !qstricmp( fmt, "text/plain" );
 	for ( int i = 0; text_aliases[i] && !mime; i++ )
 	    if ( utf8 || i >= 2 )
-		for ( const char *m = sel->mimes->first(); m && !mime; m = sel->mimes->next() )
+		for ( const char *m = mimes->first(); m && !mime; m = mimes->next() )
 		    if ( !qstricmp( m, text_aliases[i] ) )
 			mime = m;
     }
@@ -1807,10 +1832,10 @@ QByteArray QWlOfferSource::encodedData( const char *fmt ) const
     int p[2];
     if ( pipe2( p, O_CLOEXEC ) < 0 )
 	return res;
-    if ( sel->mode )
-	zwp_primary_selection_offer_v1_receive( (zwp_primary_selection_offer_v1*)sel->offer, mime, p[1] );
+    if ( primary )
+	zwp_primary_selection_offer_v1_receive( (zwp_primary_selection_offer_v1*)offer, mime, p[1] );
     else
-	wl_data_offer_receive( (wl_data_offer*)sel->offer, mime, p[1] );
+	wl_data_offer_receive( (wl_data_offer*)offer, mime, p[1] );
     close( p[1] );
     wl_display_flush( wl->display );
     char buf[4096];
@@ -1831,7 +1856,7 @@ QByteArray QWlOfferSource::encodedData( const char *fmt ) const
 	memcpy( res.data() + old, buf, n );
     }
     close( p[0] );
-    WLDBG( "%s: received %s, %d bytes", sel->mode ? "primary" : "clipboard", mime, res.size() );
+    WLDBG( "%s: received %s, %d bytes", primary ? "primary" : "data offer", mime, res.size() );
     return res;
 }
 
@@ -1890,8 +1915,145 @@ static void offer_offer( void *, wl_data_offer *o, const char *mime )
 {
     offer_type( &wl_clip, o, mime );
 }
-static void offer_source_actions( void *, wl_data_offer *, uint32_t ) {}
-static void offer_action( void *, wl_data_offer *, uint32_t ) {}
+/*****************************************************************************
+  Drag and drop, target side: the drag offers of wl_data_device go into a
+  queue that qdnd_wl.cpp works off outside the listeners (QWlDeferred);
+  each event names its offer, the handle qdnd_wl.cpp answers through
+  (qt_wl_dnd_answer, _data, _finish, _release)
+ *****************************************************************************/
+
+struct QWlDndOffer {
+    wl_data_offer *offer;
+    QStrList *mimes;
+    uint serial;                // of the enter: for accept
+    uint src_actions;           // what the source allows
+    uint action;                // what the compositor chose
+    bool accepted;              // our last answer
+};
+
+struct QWlDndEvent {
+    int type;                   // QWlDndEnter...
+    QWlDndOffer *o;
+    int winid;
+    QPoint pos;                 // virtual screen coordinates
+};
+
+static QPtrList<QWlDndEvent> dnd_queue;
+static QWlDndOffer *dnd_offer = 0;     // the drag over us, as received
+static uint new_src_actions = 0;       // source actions of the offer being announced
+static bool dnd_scheduled = FALSE;
+extern void qt_wl_dnd_dispatch();      // qdnd_wl.cpp
+
+static void dnd_run()
+{
+    dnd_scheduled = FALSE;
+    qt_wl_dnd_dispatch();
+}
+
+static void dnd_post( int type, QWlDndOffer *o, int winid, const QPoint &pos )
+{
+    QWlDndEvent *last = dnd_queue.getLast();
+    if ( type == 1 && last && last->type == 1 && last->o == o ) {
+	last->pos = pos;        // motion: only the latest one counts
+	return;
+    }
+    QWlDndEvent *e = new QWlDndEvent;
+    e->type = type;
+    e->o = o;
+    e->winid = winid;
+    e->pos = pos;
+    dnd_queue.append( e );
+    if ( !dnd_scheduled ) {
+	dnd_scheduled = TRUE;
+	new QWlDeferred( dnd_run );
+    }
+}
+
+// qdnd_wl.cpp: the next drag event (0 enter, 1 motion, 2 leave, 3 drop)
+bool qt_wl_dnd_next( int *type, void **offer, int *winid, QPoint *pos )
+{
+    QWlDndEvent *e = dnd_queue.take( 0 );
+    if ( !e )
+	return FALSE;
+    *type = e->type;
+    *offer = e->o;
+    *winid = e->winid;
+    *pos = e->pos;
+    delete e;
+    return TRUE;
+}
+
+uint qt_wl_dnd_actions( void *offer, uint *src_actions )
+{
+    QWlDndOffer *o = (QWlDndOffer*)offer;
+    *src_actions = o->src_actions;
+    return o->action;
+}
+
+const char *qt_wl_dnd_format( void *offer, int n )
+{
+    QWlDndOffer *o = (QWlDndOffer*)offer;
+    if ( !o || !o->mimes || n < 0 || n >= (int)o->mimes->count() )
+	return 0;
+    return o->mimes->at( n );
+}
+
+QByteArray qt_wl_dnd_data( void *offer, const char *fmt )
+{
+    QWlDndOffer *o = (QWlDndOffer*)offer;
+    if ( !o || !o->offer || !o->mimes )
+	return QByteArray();
+    return receive_data( o->offer, FALSE, o->mimes, fmt );
+}
+
+// accept or refuse (actions 0) the drag where it is now
+void qt_wl_dnd_answer( void *offer, bool accept, uint actions, uint preferred )
+{
+    QWlDndOffer *o = (QWlDndOffer*)offer;
+    if ( !o || !o->offer )
+	return;
+    const char *mime = accept && o->mimes ? o->mimes->getFirst() : 0;
+    o->accepted = accept && mime;
+    wl_data_offer_accept( o->offer, o->serial, o->accepted ? mime : 0 );
+    if ( wl_data_offer_get_version( o->offer ) >= 3 )
+	wl_data_offer_set_actions( o->offer, o->accepted ? actions : 0,
+				   o->accepted ? preferred : 0 );
+    wl_display_flush( wl->display );
+}
+
+// the drag left or was dropped: the offer goes (finished if the drop was taken)
+void qt_wl_dnd_release( void *offer, bool finish )
+{
+    QWlDndOffer *o = (QWlDndOffer*)offer;
+    if ( !o )
+	return;
+    if ( o->offer ) {
+	if ( finish && o->accepted && o->action &&
+	     wl_data_offer_get_version( o->offer ) >= 3 )
+	    wl_data_offer_finish( o->offer );
+	wl_data_offer_destroy( o->offer );
+	wl_display_flush( wl->display );
+    }
+    if ( dnd_offer == o )
+	dnd_offer = 0;
+    delete o->mimes;
+    delete o;
+}
+
+static void offer_source_actions( void *, wl_data_offer *o, uint32_t actions )
+{
+    QWlDndOffer *d = (QWlDndOffer*)wl_data_offer_get_user_data( o );
+    if ( d )
+	d->src_actions = actions;
+    else if ( o == wl_clip.new_offer )
+	new_src_actions = actions;
+}
+static void offer_action( void *, wl_data_offer *o, uint32_t action )
+{
+    QWlDndOffer *d = (QWlDndOffer*)wl_data_offer_get_user_data( o );
+    if ( d )
+	d->action = action;
+}
 static const wl_data_offer_listener offer_listener = {
     offer_offer, offer_source_actions, offer_action
 };
@@ -1899,17 +2061,180 @@ static const wl_data_offer_listener offer_listener = {
 static void ddev_data_offer( void *, wl_data_device *, wl_data_offer *offer )
 {
     new_offer( &wl_clip, offer );
+    new_src_actions = 0;
     wl_data_offer_add_listener( offer, &offer_listener, 0 );
 }
-static void ddev_enter( void *, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t,
-			wl_fixed_t, wl_data_offer *offer )
+static void ddev_enter( void *, wl_data_device *, uint32_t serial, wl_surface *s, wl_fixed_t x,
+			wl_fixed_t y, wl_data_offer *offer )
 {
-    if ( offer )
-	wl_data_offer_destroy( offer );     // drag and drop: not yet
+    QWlWindow *win = s ? (QWlWindow*)wl_surface_get_user_data( s ) : 0;
+    if ( dnd_offer ) {
+	// no leave came for the last one
+	dnd_post( 2, dnd_offer, 0, QPoint() );
+	dnd_offer = 0;
+    }
+    if ( !offer )
+	return;                 // a drag without data (a client's own)
+    QWlDndOffer *o = new QWlDndOffer;
+    o->offer = offer;
+    o->mimes = 0;
+    if ( offer == wl_clip.new_offer ) {
+	o->mimes = wl_clip.new_mimes;
+	wl_clip.new_mimes = 0;
+	wl_clip.new_offer = 0;
+    }
+    if ( !o->mimes )
+	o->mimes = new QStrList( TRUE );
+    o->serial = serial;
+    o->src_actions = new_src_actions;
+    o->action = 0;
+    o->accepted = FALSE;
+    wl_data_offer_set_user_data( offer, o );
+    dnd_offer = o;
+    QPoint pos( wl_fixed_to_int( x ), wl_fixed_to_int( y ) );
+    if ( win )
+	pos += win->rect.topLeft();
+    WLDBG( "dnd: offer over %d, %d,%d, %d types, actions %u", win ? win->id : 0, pos.x(), pos.y(),
+	   o->mimes->count(), o->src_actions );
+    wl->dndwin = win;
+    dnd_post( 0, o, win ? win->id : 0, pos );
 }
-static void ddev_leave( void *, wl_data_device * ) {}
-static void ddev_motion( void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t ) {}
-static void ddev_drop( void *, wl_data_device * ) {}
+static void ddev_leave( void *, wl_data_device * )
+{
+    WLDBG( "dnd leave" );
+    if ( dnd_offer )
+	dnd_post( 2, dnd_offer, 0, QPoint() );
+    dnd_offer = 0;
+    wl->dndwin = 0;
+}
+static void ddev_motion( void *, wl_data_device *, uint32_t, wl_fixed_t x, wl_fixed_t y )
+{
+    if ( !dnd_offer || !wl->dndwin )
+	return;
+    QPoint pos = wl->dndwin->rect.topLeft() + QPoint( wl_fixed_to_int( x ), wl_fixed_to_int( y ) );
+    dnd_post( 1, dnd_offer, wl->dndwin->id, pos );
+}
+static void ddev_drop( void * , wl_data_device * )
+{
+    WLDBG( "dnd drop" );
+    if ( dnd_offer )
+	dnd_post( 3, dnd_offer, wl->dndwin ? wl->dndwin->id : 0, QPoint() );
+    dnd_offer = 0;              // qdnd_wl.cpp releases it after the drop
+    wl->dndwin = 0;
+}
+
+/*****************************************************************************
+  Drag and drop, source side (QDragManager::drag on Wayland, qdnd_wl.cpp)
+ *****************************************************************************/
+
+extern void qt_wl_dnd_source_event( int what, uint action );	// qdnd_wl.cpp
+extern QMimeSource *qt_wl_dnd_source_object();
+static wl_data_source *dnd_source = 0;
+static wl_surface *dnd_icon = 0;
+static QWlBuffer dnd_icon_buf;
+
+static void dnd_source_done( wl_data_source *src )
+{
+    wl_data_source_destroy( src );
+    if ( src == dnd_source )
+	dnd_source = 0;
+    if ( dnd_icon ) {
+	wl_surface_destroy( dnd_icon );
+	dnd_icon = 0;
+    }
+    destroy_buffer( dnd_icon_buf );
+}
+
+// the events: 0 target (action: 1 a type was accepted), 1 action,
+// 2 dropped, 3 finished, 4 cancelled
+static void dsource_target( void *, wl_data_source *, const char *mime )
+{
+    qt_wl_dnd_source_event( 0, mime ? 1 : 0 );
+}
+static void dsource_send( void *, wl_data_source *, const char *mime, int32_t fd )
+{
+    QByteArray data = source_data( qt_wl_dnd_source_object(), mime );
+    WLDBG( "dnd: send %s, %d bytes", mime, data.size() );
+    write_data( fd, data );
+}
+static void dsource_cancelled( void *, wl_data_source *src )
+{
+    WLDBG( "dnd: cancelled" );
+    bool ours = src == dnd_source;
+    dnd_source_done( src );
+    if ( ours )
+	qt_wl_dnd_source_event( 4, 0 );
+}
+static void dsource_dnd_drop( void *, wl_data_source * )
+{
+    WLDBG( "dnd: dropped" );
+    qt_wl_dnd_source_event( 2, 0 );
+}
+static void dsource_dnd_finished( void *, wl_data_source *src )
+{
+    WLDBG( "dnd: finished" );
+    bool ours = src == dnd_source;
+    dnd_source_done( src );
+    if ( ours )
+	qt_wl_dnd_source_event( 3, 0 );
+}
+static void dsource_action( void *, wl_data_source *, uint32_t action )
+{
+    WLDBG( "dnd: action %u", action );
+    qt_wl_dnd_source_event( 1, action );
+}
+static const wl_data_source_listener dsource_listener = {
+    dsource_target, dsource_send, dsource_cancelled, dsource_dnd_drop, dsource_dnd_finished,
+    dsource_action
+};
+
+// Start a drag of src from the window of origin (with the serial of the
+// last button press); icon: shown under the pointer with its hot spot
+bool qt_wl_dnd_start( QMimeSource *src, uint actions, QWidget *origin, const QImage &icon,
+		      const QPoint &hot )
+{
+    QWlWindow *win = wl && wl->ddev && origin
+		     ? find_window( origin->topLevelWidget()->winId(), FALSE ) : 0;
+    if ( !win || !win->surface || !wl->press_serial )
+	return FALSE;
+    if ( dnd_source )
+	dnd_source_done( dnd_source );
+    dnd_source = wl_data_device_manager_create_data_source( wl->ddm );
+    wl_data_source_add_listener( dnd_source, &dsource_listener, 0 );
+    QStrList l = offered_types( src );
+    for ( const char *m = l.first(); m; m = l.next() )
+	wl_data_source_offer( dnd_source, m );
+    if ( wl_data_source_get_version( dnd_source ) >= 3 )
+	wl_data_source_set_actions( dnd_source, actions );
+    if ( !icon.isNull() && create_buffer( dnd_icon_buf, icon.width(), icon.height(),
+					  WL_SHM_FORMAT_ARGB8888 ) ) {
+	// premultiplied ARGB
+	QImage img = icon.convertDepth( 32 );
+	bool alpha = img.hasAlphaBuffer();
+	for ( int y = 0; y < img.height(); y++ ) {
+	    const QRgb *in = (const QRgb *)img.scanLine( y );
+	    uint *out = (uint *)( dnd_icon_buf.data + y * img.width() * 4 );
+	    for ( int x = 0; x < img.width(); x++ ) {
+		QRgb p = in[x];
+		uint a = alpha ? qAlpha( p ) : 255;
+		out[x] = ( a << 24 ) | ( ( qRed( p ) * a / 255 ) << 16 ) |
+			 ( ( qGreen( p ) * a / 255 ) << 8 ) | ( qBlue( p ) * a / 255 );
+	    }
+	}
+	dnd_icon = wl_compositor_create_surface( wl->compositor );
+    }
+    wl_data_device_start_drag( wl->ddev, dnd_source, win->surface, dnd_icon, wl->press_serial );
+    if ( dnd_icon ) {
+	wl_surface_attach( dnd_icon, dnd_icon_buf.buffer, -hot.x(), -hot.y() );
+	wl_surface_damage( dnd_icon, 0, 0, icon.width(), icon.height() );
+	wl_surface_commit( dnd_icon );
+    }
+    WLDBG( "dnd: start, %d types, actions %u, serial %u", l.count(), actions, wl->press_serial );
+    wl->buttons = 0;            // the compositor has the pointer: no release for us
+    wl_display_flush( wl->display );
+    return TRUE;
+}
+
 static void ddev_selection( void *, wl_data_device *, wl_data_offer *offer )
 {
     set_selection( &wl_clip, offer, destroy_data_offer );
@@ -2073,6 +2398,7 @@ void QWSServer::startup( int )
     wl->output = 0; wl->out_w = 1920; wl->out_h = 1080; wl->out_scale = 1;
     wl->ptrwin = wl->keywin = wl->grabwin = wl->pending_out = 0; wl->px = wl->py = 0; wl->buttons = wl->mods = 0;
     wl->ptr_serial = wl->input_serial = wl->enter_serial = wl->grab_serial = 0;
+    wl->press_serial = 0; wl->dndwin = 0;
     wl->shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT; wl->ctheme = 0; wl->csurface = 0;
     wl->custom = 0;
     wl->ddm = 0; wl->ddev = 0; memset( wl->swallowed, 0, sizeof(wl->swallowed) );

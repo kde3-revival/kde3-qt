@@ -56,6 +56,7 @@ private:
     void drawBoxes_wl( class QFontEngineBox *fe, int x, int y, const class QTextEngine *engine,
 		       const struct QScriptItem *si, int textFlags );
     friend class QFontEngineFT;
+    friend class QWSManager;		// the frame: QGfx region of the decoration
     friend void qwsUpdateActivePainters();
     friend void qt_draw_transformed_rect_wl( QPainter *p, int x, int y, int w, int h, bool fill );
     friend void qt_draw_background_wl( QPainter *p, int x, int y, int w, int h );

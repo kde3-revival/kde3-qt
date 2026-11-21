@@ -787,7 +787,7 @@ static void frame_size( QWlWindow *win, QWidget *w, int &fw, int &fh )
 	return;                 // no frame (popup, WStyle_Customize...)
 #ifndef QT_NO_QWS_MANAGER
     QRect g = w->geometry();
-    QRect b = ( QApplication::qwsDecoration().region( w, g ) + QRegion( g ) ).boundingRect();
+    QRect b = ( qt_wl_decoration().region( w, g ) + QRegion( g ) ).boundingRect();
     fw = b.width() - g.width();
     fh = b.height() - g.height();
 #endif

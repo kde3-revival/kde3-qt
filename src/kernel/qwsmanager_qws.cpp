@@ -43,6 +43,11 @@
 #include "qdrawutil.h"
 #ifdef QT_WAYLAND
 #include "qwindowsystem_wayland_p.h"
+#include "qwidget_wl_p.h"
+// runtime-platform: one decoration, kept by qapplication_wl.cpp
+#define QWS_DECORATION() qt_wl_decoration()
+#else
+#define QWS_DECORATION() QApplication::qwsDecoration()
 #endif
 #include "qapplication.h"
 #include "qaccel.h"
@@ -59,6 +64,7 @@
 #include "qwsdefaultdecoration_qws.h"
 
 
+#ifndef QT_WAYLAND
 enum WMStyle {
     Default_WMStyle = 1, /* Starting at zero stuffs up menus */
     KDE_WMStyle,
@@ -118,6 +124,7 @@ struct WMStyleFactoryItem {
     { Default_WMStyle, QT_TRANSLATE_NOOP("QWSDecoration", "Default"), new_Default_WMDecorations },
     { Default_WMStyle, NULL, NULL }
 };
+#endif // QT_WAYLAND
 
 
 QWSDecoration *QWSManager::newDefaultDecoration()
@@ -161,12 +168,12 @@ QWSManager::~QWSManager()
 
 QRegion QWSManager::region()
 {
-    return QApplication::qwsDecoration().region(managed, managed->geometry());
+    return QWS_DECORATION().region(managed, managed->geometry());
 }
 
 QWSDecoration::Region QWSManager::pointInRegion(const QPoint &p)
 {
-    QWSDecoration &dec = QApplication::qwsDecoration();
+    QWSDecoration &dec = QWS_DECORATION();
     QRect rect(managed->geometry());
 
     for (int i = QWSDecoration::LastRegion; i >= QWSDecoration::Title; i--) {
@@ -317,7 +324,11 @@ void QWSManager::mouseMoveEvent(QMouseEvent *e)
 			    ArrowCursor, ArrowCursor, ArrowCursor, ArrowCursor};
 
     // cursor
+#ifdef QT_WAYLAND
+    QWSDisplay *qwsd = qt_fbdpy;
+#else
     QWSDisplay *qwsd = QApplication::desktop()->qwsDisplay();
+#endif
     if (activeRegion == QWSDecoration::None)
     {
 	if ( !QWidget::mouseGrabber() ) {
@@ -463,24 +474,29 @@ void QWSManager::mouseDoubleClickEvent(QMouseEvent *e)
         toggleMaximize();
     }
 }
+#else
+void QWSManager::mouseDoubleClickEvent(QMouseEvent *)
+{
+}
 #endif
 
 void QWSManager::paintEvent(QPaintEvent *)
 {
     if (!managed->isVisible())
 	return;
-    QWSDecoration &dec = QApplication::qwsDecoration();
+    QWSDecoration &dec = QWS_DECORATION();
     QPainter painter(managed);
 
     // Adjust our widget region to contain the window
     // manager decoration instead of the widget itself.
-    QRegion r = managed->topData()->decor_allocated_region;
 #ifdef QT_WAYLAND
+    QRegion r = managed->wl()->decor_allocated_region;
     // the painter draws into the window's backing store, not the screen
     QRect bs = qt_wl_backing_rect( managed );
     r &= bs;
     r.translate( -bs.x(), -bs.y() );
 #else
+    QRegion r = managed->topData()->decor_allocated_region;
     int rgnIdx = managed->alloc_region_index;
     if ( rgnIdx >= 0 ) {
 	QRegion newRegion;
@@ -498,7 +514,11 @@ void QWSManager::paintEvent(QPaintEvent *)
 	}
     }
 #endif
+#ifdef QT_WAYLAND
+    painter.gfx_wl()->setWidgetDeviceRegion( r );
+#else
     painter.internalGfx()->setWidgetDeviceRegion( r );
+#endif
 
     painter.setClipRegion(dec.region(managed, managed->rect()));
     dec.paint(&painter, managed);
@@ -513,8 +533,9 @@ void QWSManager::menu(const QPoint &pos)
 {
 #ifndef QT_NO_POPUPMENU
     if (!popup) {
-	popup = QApplication::qwsDecoration().menu(managed, managed->pos());
+	popup = QWS_DECORATION().menu(managed, managed->pos());
 
+#ifndef QT_WAYLAND
 	// Add Style menu
 	QPopupMenu *styleMenu = new QPopupMenu();
 	for (int i = 0; WMStyleList[i].WMStyleName != NULL; i++)
@@ -522,6 +543,7 @@ void QWSManager::menu(const QPoint &pos)
 	styleMenu->connect(styleMenu, SIGNAL(activated(int)), this, SLOT(styleMenuActivated(int)));
 //	popup->insertSeparator();
 //	popup->insertItem(tr("Style"), styleMenu);
+#endif
 
 	connect(popup, SIGNAL(activated(int)), SLOT(menuActivated(int)));
     }
@@ -531,6 +553,11 @@ void QWSManager::menu(const QPoint &pos)
 #endif
 }
 
+#ifdef QT_WAYLAND
+void QWSManager::styleMenuActivated(int)
+{
+}
+#else
 #include <qcdestyle.h>
 #include <qcommonstyle.h>
 #include <qcompactstyle.h>
@@ -553,6 +580,7 @@ void QWSManager::styleMenuActivated(int id)
     managed->resize( s.width() + 1, s.height() );
     managed->resize( s.width(), s.height() );
 }
+#endif // QT_WAYLAND
 
 void QWSManager::menuActivated(int id)
 {
@@ -587,7 +615,7 @@ void QWSManager::menuActivated(int id)
 void QWSManager::close()
 {
     active = 0;
-    QApplication::qwsDecoration().close(managed);
+    QWS_DECORATION().close(managed);
 }
 
 void QWSManager::minimize()
@@ -595,14 +623,14 @@ void QWSManager::minimize()
 #ifdef QT_WAYLAND
     qt_wl_minimize( managed );
 #else
-    QApplication::qwsDecoration().minimize(managed);
+    QWS_DECORATION().minimize(managed);
 #endif
 }
 
 
 void QWSManager::maximize()
 {
-    QApplication::qwsDecoration().maximize(managed);
+    QWS_DECORATION().maximize(managed);
     maximizeBtn->setOn(TRUE);
 }
 
@@ -660,7 +688,7 @@ void QWSButton::setOn(bool o)
 void QWSButton::paint()
 {
     if (manager->widget()->isVisible()) {
-	QWSDecoration &dec = QApplication::qwsDecoration();
+	QWSDecoration &dec = QWS_DECORATION();
 #ifdef QT_WAYLAND
 	// the whole frame again (QWSManager::paintEvent knows where the
 	// frame is in the backing store); cheap enough for a hover change
@@ -675,3 +703,8 @@ void QWSButton::paint()
 }
 
 #endif //QT_NO_QWS_MANAGER
+
+#ifdef QT_WAYLAND
+// runtime-platform: moc'ed with the QWS configuration of this file
+#include "qwsmanager_qws.moc"
+#endif

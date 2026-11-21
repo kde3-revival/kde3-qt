@@ -1219,6 +1219,12 @@ void QPainter::drawGlyphsFT_wl( QFontEngineFT *fe, int x, int y, const QTextEngi
 
     QRect device( 0, 0, pdev->metric( QPaintDeviceMetrics::PdmWidth ),
 		  pdev->metric( QPaintDeviceMetrics::PdmHeight ) );
+    if ( pdev->devType() == QInternal::Widget && ((QWidget *)pdev)->isTopLevel() ) {
+	// a top-level paints its frame too (QWSManager: the caption)
+	const QWidget *w = (const QWidget *)pdev;
+	QRect fg = w->frameGeometry();
+	device = QRect( fg.topLeft() - w->geometry().topLeft(), fg.size() );
+    }
     const QRgb color = cpen.color().rgb();
     const bool rtl = si->analysis.bidiLevel % 2;
     QWlGlyphSpec specs[64];

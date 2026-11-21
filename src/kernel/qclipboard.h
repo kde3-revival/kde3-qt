@@ -121,6 +121,10 @@ private:
     void loadScrap(bool convert);
     void saveScrap();
 #endif
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+    // Qt itself: the Wayland back end (non-virtual, no data)
+#include "qclipboard_wl_decl.h"
+#endif
 
     // Disabled copy constructor and operator=
 #if defined(Q_DISABLE_COPY)

@@ -39,6 +39,7 @@
 #include "qobjectlist.h"
 #include "qwidgetlist.h"
 #include "qwidget_wl_p.h"
+#include "qwsmanager_qws.h"
 #if defined(QT_THREAD_SUPPORT)
 #include "qthread.h"
 #endif
@@ -63,6 +64,14 @@ extern bool qt_is_gui_used;			// qapplication.cpp
  *****************************************************************************/
 
 const int qwsSharedRamSize = 100 * 1024;
+
+// the frame of the top-levels (QWSManager): qwsdecoration_wayland.cpp
+static QWSDecoration *wl_decoration = 0;
+
+QWSDecoration &qt_wl_decoration()
+{
+    return *wl_decoration;
+}
 
 extern void qt_setMaxWindowRect( const QRect &r );	// qapplication.cpp
 static bool servermaxrect = FALSE;			// set to TRUE once
@@ -589,8 +598,11 @@ void QWSDisplay::nameRegion(int winId, const QString& n, const QString &c)
 	d->sendCommand( cmd );
 }
 
+static bool wl_regionRequest = FALSE;	// the frame is exposed with the window
+
 void QWSDisplay::requestRegion(int winId, QRegion r)
 {
+    wl_regionRequest = TRUE;
     qwsServer->request_region( winId, r );
     if ( !r.isEmpty() )
 	d->waitForRegionAck();
@@ -1064,6 +1076,8 @@ int QApplication::processEvent_wl( QWSEvent* event )
 	QETWidgetWl *w = (QETWidgetWl*)QWidget::mouseGrabber();
 	if ( w && !mouseButtonState && qt_pressGrab == w )
 	    qt_pressGrab = 0;
+	if ( !w )
+	    w = (QETWidgetWl*)QWSManager::grabbedMouse();
 	if (w) {
 	    // Our mouse is grabbed - send it.
 	    widget = w;
@@ -1124,7 +1138,7 @@ int QApplication::processEvent_wl( QWSEvent* event )
     }
 
     if ( !widget ) {				// don't know this window
-	if ( !QWidget::mouseGrabber() )
+	if ( !QWidget::mouseGrabber() && !QWSManager::grabbedMouse() )
 	    qt_last_cursor = 0xffffffff; // cursor can be changed by another application
 
 	QWidget* popup = QApplication::activePopupWidget();
@@ -1217,8 +1231,15 @@ int QApplication::processEvent_wl( QWSEvent* event )
 		//someone might have deleted or hidden the old focus widget
 		if ( !activeBeforePopup )
 		    activeBeforePopup = new QGuardedPtr<QWidget>;
-		if ( !*activeBeforePopup || !(*activeBeforePopup)->isVisible() )
+		if ( !*activeBeforePopup || !(*activeBeforePopup)->isVisible() ) {
 		    (*activeBeforePopup) = widget;
+		    // the window that's going to be active gets an active frame
+		    // although the popup is active: lie to the decoration
+		    QWidget *save_active_window = active_window;
+		    active_window = widget;
+		    ((QETWidgetWl *)widget)->repaintDecoration(desktop()->rect(), FALSE);
+		    active_window = save_active_window;
+		}
 		// otherwise, it was just some delayed focus event to ignore
 		break;
 	    }
@@ -1524,6 +1545,17 @@ bool QETWidgetWl::translateMouseEvent( const QWSMouseEvent *event, int oldstate 
 	int oldOpenPopupCount = openPopupCount;
 
 	QMouseEvent e( type, pos, globalPos, button, oldstate );
+	QWSManager *man = widget->isTopLevel() ? widget->wl()->qwsManager : 0;
+	if ( man && ( man->region().contains( globalPos ) || QWSManager::grabbedMouse() ) ) {
+	    // the frame
+	    if ( *mouseInWidget ) {
+		QEvent leave( QEvent::Leave );
+		QApplication::sendSpontaneousEvent( *mouseInWidget, &leave );
+		(*mouseInWidget) = 0;
+	    }
+	    QApplication::sendSpontaneousEvent( man, &e );
+	    return TRUE;
+	}
 	if ( widget != (*mouseInWidget) ) {
 	    if ( *mouseInWidget ) {
 		QEvent leave( QEvent::Leave );
@@ -1613,9 +1645,23 @@ void QETWidgetWl::repaintHierarchy(QRegion r, bool post)
     }
 }
 
-// TODO (runtime-platform step 6): the frame (QWSManager)
-void QETWidgetWl::repaintDecoration(QRegion, bool)
+void QETWidgetWl::repaintDecoration(QRegion r, bool post)
 {
+    QWSManager *man = testWFlags(WType_TopLevel) ? wl()->qwsManager : 0;
+    if ( !man )
+	return;
+    r &= man->region();
+    r.translate(-crect.x(),-crect.y());
+    if ( post ) {
+	QApplication::postEvent( man, new QPaintEvent( clipRegion(), TRUE ) );
+    } else {
+	QPaintEvent e(r, FALSE);
+	setWState( WState_InPaintEvent );
+	qt_set_paintevent_clipping( this, r );
+	QApplication::sendEvent( man, &e );
+	qt_clear_paintevent_clipping();
+	clearWState( WState_InPaintEvent );
+    }
 }
 
 bool QETWidgetWl::translateRegionModifiedEvent( const QWSRegionModifiedEvent *event )
@@ -1631,12 +1677,26 @@ bool QETWidgetWl::translateRegionModifiedEvent( const QWSRegionModifiedEvent *ev
 	}
     }
 
+    QRegion extraExposed;
+
     QWSDisplay::grab();
     int revision = *rgnMan->revision( wd->alloc_region_index );
     if ( revision != wd->alloc_region_revision ) {
 	wd->alloc_region_revision = revision;
 	QRegion newRegion = rgnMan->region( wd->alloc_region_index );
 	QWSDisplay::ungrab();
+	if ( testWFlags(WType_TopLevel) && wd->qwsManager ) {
+	    if ( event->simpleData.nrectangles && wl_regionRequest ) {
+		extraExposed = wd->decor_allocated_region;
+		QSize s( qt_screen->deviceWidth(), qt_screen->deviceHeight() );
+		extraExposed = qt_screen->mapFromDevice( extraExposed, s );
+		extraExposed &= geometry();
+	    }
+	    QRegion mr( wd->qwsManager->region() );
+	    mr = qt_screen->mapToDevice( mr, QSize(qt_screen->width(), qt_screen->height()) );
+	    wd->decor_allocated_region = newRegion & mr;
+	    newRegion -= mr;
+	}
 	wd->alloc_region = newRegion;
 
 	// set children's allocated region dirty
@@ -1665,30 +1725,11 @@ bool QETWidgetWl::translateRegionModifiedEvent( const QWSRegionModifiedEvent *ev
 	exposed = qt_screen->mapFromDevice( exposed, s );
 	qwsUpdateActivePainters();
 	repaintDecoration( exposed, FALSE );
+	exposed |= extraExposed;
 	repaintHierarchy( exposed, FALSE );
     }
+    wl_regionRequest = FALSE;
     return TRUE;
-}
-
-
-/*****************************************************************************
-  The clipboard hooks of the server; TODO (runtime-platform step 6): port
-  qclipboard_qws.cpp of the prototype
- *****************************************************************************/
-
-class QMimeSource;
-
-QMimeSource *qt_clipboard_source( int )
-{
-    return 0;
-}
-
-void qt_clipboard_lost( int )
-{
-}
-
-void qt_clipboard_changed( int )
-{
 }
 
 
@@ -1789,6 +1830,7 @@ void qt_init_wl( int *, char ** )
     incoming.setAutoDelete( TRUE );
     outgoing.setAutoDelete( TRUE );
     qt_fbdpy = new QWSDisplay;
+    wl_decoration = QWSManager::newDefaultDecoration();
 
     // fonts: fontconfig and the FreeType engine (qfontengine_ft.cpp), the
     // fontconfig code of the X11 font database without the X server
@@ -1842,6 +1884,8 @@ void qt_cleanup_wl()
 #if defined(QT_THREAD_SUPPORT)
     QThread::cleanup();
 #endif
+    delete wl_decoration;
+    wl_decoration = 0;
     QWSServer::closedown();
     delete qt_fbdpy;
     qt_fbdpy = 0;

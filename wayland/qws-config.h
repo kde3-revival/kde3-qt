@@ -41,6 +41,7 @@
 #define QT_NO_QWS_HYDRO_WM_STYLE
 #define QT_NO_QWS_KDE_WM_STYLE
 #define QT_NO_QWS_INTERLACE
-/* the frame (QWSManager and the decorations): runtime-platform step 6 */
-#define QT_NO_QWS_MANAGER
+/* only the Wayland decoration (qwsdecoration_wayland.cpp) */
+#define QT_NO_QWS_WINDOWS_WM_STYLE
+#define QT_NO_QWS_KDE2_WM_STYLE
 #endif

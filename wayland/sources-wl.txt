@@ -10,3 +10,8 @@ kernel/qpaintdevice_wl.cpp
 kernel/qwidget_wl.cpp
 kernel/qpixmap_wl.cpp
 kernel/qpainter_wl.cpp
+kernel/qwsdecoration_qws.cpp
+kernel/qwsdefaultdecoration_qws.cpp
+kernel/qwsmanager_qws.cpp
+kernel/qwsdecoration_wayland.cpp
+kernel/qclipboard_wl.cpp

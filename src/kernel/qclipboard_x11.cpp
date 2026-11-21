@@ -75,6 +75,7 @@
 #include "qmap.h"
 #include "qt_x11_p.h"
 #include "qapplication_p.h"
+#include "qplatform_p.h"
 
 
 // REVISED: arnt
@@ -243,8 +244,11 @@ static QClipboardData *clipboardData()
     return internalCbData;
 }
 
+extern void qt_clipboard_cleanup_mime_source_wl( QMimeSource *src );	// qclipboard_wl.cpp
+
 void qt_clipboard_cleanup_mime_source(QMimeSource *src)
 {
+    QT_WL_DISPATCH( return qt_clipboard_cleanup_mime_source_wl( src ) );
     if(internalCbData && internalCbData->source() == src)
 	internalCbData->clear(FALSE);
 }
@@ -394,7 +398,10 @@ void QClipboard::clear( Mode mode )
     returns FALSE.
 */
 bool QClipboard::supportsSelection() const
-{ return TRUE; }
+{
+    QT_WL_DISPATCH( return supportsSelection_wl() );
+    return TRUE;
+}
 
 
 /*!
@@ -402,14 +409,20 @@ bool QClipboard::supportsSelection() const
     data; otherwise returns FALSE.
 */
 bool QClipboard::ownsSelection() const
-{ return selectionData()->timestamp != CurrentTime; }
+{
+    QT_WL_DISPATCH( return owns_wl( Selection ) );
+    return selectionData()->timestamp != CurrentTime;
+}
 
 /*!
     Returns TRUE if this clipboard object owns the clipboard data;
     otherwise returns FALSE.
 */
 bool QClipboard::ownsClipboard() const
-{ return clipboardData()->timestamp != CurrentTime; }
+{
+    QT_WL_DISPATCH( return owns_wl( Clipboard ) );
+    return clipboardData()->timestamp != CurrentTime;
+}
 
 
 /*! \obsolete
@@ -944,6 +957,7 @@ void QClipboard::connectNotify( const char * )
  */
 bool QClipboard::event( QEvent *e )
 {
+    QT_WL_DISPATCH( return event_wl( e ) );
     if ( e->type() == QEvent::Timer ) {
 	QTimerEvent *te = (QTimerEvent *) e;
 
@@ -1451,6 +1465,7 @@ QByteArray QClipboardWatcher::getDataInFormat(Atom fmtatom) const
 
 QMimeSource* QClipboard::data( Mode mode ) const
 {
+    QT_WL_DISPATCH( return data_wl( mode ) );
     QClipboardData *d;
     switch ( mode ) {
     case Selection: d = selectionData(); break;
@@ -1491,6 +1506,7 @@ QMimeSource* QClipboard::data( Mode mode ) const
 
 void QClipboard::setData( QMimeSource* src, Mode mode )
 {
+    QT_WL_DISPATCH( return setData_wl( src, mode ) );
     Atom atom, sentinel_atom;
     QClipboardData *d;
     switch ( mode ) {

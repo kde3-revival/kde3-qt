@@ -300,7 +300,7 @@ void QWidget::create_wl( WId window, bool initializeWindow, bool /*destroyOldWin
 	     || testWFlags(WStyle_NormalBorder))
 	{
 	    // get size of wm decoration
-	    QRegion r = QApplication::qwsDecoration().region(this, crect);
+	    QRegion r = qt_wl_decoration().region(this, crect);
 	    QRect br( r.boundingRect() );
 	    // the frame strut, measured before the move (the frame moves too)
 	    extra->topextra->fleft = crect.x()-br.x();

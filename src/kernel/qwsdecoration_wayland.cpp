@@ -123,7 +123,7 @@ QRegion QWSWaylandDecoration::region( const QWidget *w, const QRect &rect, Regio
 void QWSWaylandDecoration::fillTitle( QPainter *p, const QWidget *w, const QRect &outer,
 				      const QRect &part )
 {
-    const QColorGroup &cg = QApplication::palette().active();
+    const QColorGroup cg = QApplication::palette().active();
     bool active = w == qApp->activeWindow();
     QColor base = active ? cg.highlight() : cg.background();
     QColor top = base.light( active ? 135 : 112 );
@@ -142,7 +142,7 @@ void QWSWaylandDecoration::fillTitle( QPainter *p, const QWidget *w, const QRect
 
 void QWSWaylandDecoration::paint( QPainter *p, const QWidget *w )
 {
-    const QColorGroup &cg = QApplication::palette().active();
+    const QColorGroup cg = QApplication::palette().active();
     bool active = w == qApp->activeWindow();
     bool max = maximized( w );
     int bw = max ? 0 : WlBorder;
@@ -188,7 +188,7 @@ void QWSWaylandDecoration::paintButton( QPainter *p, const QWidget *w, Region ty
     QRect b = region( w, w->rect(), type ).boundingRect();
     if ( b.isEmpty() )
 	return;
-    const QColorGroup &cg = QApplication::palette().active();
+    const QColorGroup cg = QApplication::palette().active();
     bool active = w == qApp->activeWindow();
     bool max = maximized( w );
     int bw = max ? 0 : WlBorder;

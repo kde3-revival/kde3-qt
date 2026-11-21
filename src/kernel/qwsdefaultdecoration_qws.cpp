@@ -483,7 +483,7 @@ void QWSDefaultDecoration::paint(QPainter *painter, const QWidget *widget)
     painter->setClipRegion( oldClip - QRegion( tr ) );	// reduce flicker
 
 #ifndef QT_NO_PALETTE
-    const QColorGroup &cg = QApplication::palette().active();
+    const QColorGroup cg = QApplication::palette().active();
 //    const QColorGroup &cg = widget->palette().active();
 
 #if !defined(QT_NO_DRAWUTIL)
@@ -549,7 +549,7 @@ void QWSDefaultDecoration::paintButton(QPainter *painter, const QWidget *w,
 			QWSDecoration::Region type, int state)
 {
 #ifndef QT_NO_PALETTE
-    const QColorGroup &cg = QApplication::palette().active();
+    const QColorGroup cg = QApplication::palette().active();
 //    const QColorGroup &cg = w->palette().active();
 
     QRect brect(region(w, w->rect(), type).boundingRect());

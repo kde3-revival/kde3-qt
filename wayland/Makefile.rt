@@ -33,6 +33,8 @@ WLSCAN  ?= wayland-scanner
 
 # moc: "input output" pairs; outputs moc_*.cpp are compiled, *.moc are included
 MOCPAIRS := $(shell tr ' ' ':' < $(SRCROOT)/wayland/mocs-x11.txt)
+# QWS classes of the Wayland back end: moc output included by their source
+MOCPAIRS += kernel/qwsmanager_qws.h:qwsmanager_qws.moc
 mocout    = $(word 2,$(subst :, ,$(1)))
 mocin     = $(word 1,$(subst :, ,$(1)))
 MOCCPP   := $(sort $(foreach p,$(MOCPAIRS),$(if $(filter moc_%,$(call mocout,$(p))),$(BUILD)/moc/$(call mocout,$(p)))))

@@ -1227,27 +1227,48 @@ void QPainter::drawGlyphsFT_wl( QFontEngineFT *fe, int x, int y, const QTextEngi
     }
     const QRgb color = cpen.color().rgb();
     const bool rtl = si->analysis.bidiLevel % 2;
+    // fractional positioning (HarfBuzz): the exact positions from the
+    // item's integer origin, rounded to a quarter pixel (the subpixel
+    // phase of the glyph image), as QFontEngineXft::drawFixed() on X11;
+    // transformed text keeps the integer positions
+    const qfixedpos_t *fixed = si->fixedPositions && !transform ? engine->fixedPositions( si ) : 0;
+    int pen = 0;
     QWlGlyphSpec specs[64];
     int nspecs = 0;
     for ( int k = 0; k < si->num_glyphs; ++k ) {
 	const int i = rtl ? si->num_glyphs - 1 - k : k;
 	int xp = x;
 	int yp = y;
-	x += advances[i];
-	if ( si->hasPositioning ) {
-	    if ( glyphAttributes[i].zeroWidth )
+	int fx = 0, fy = 0;
+	if ( fixed ) {
+	    const int gx = ( x << 6 ) + pen + fixed[i].x;
+	    const int gy = ( y << 6 ) + fixed[i].y;
+	    pen += fixed[i].advance;
+	    if ( si->hasPositioning && glyphAttributes[i].zeroWidth )
 		continue;
-	    xp += offsets[i].x;
-	    yp += offsets[i].y;
+	    fx = ( ( gx + 8 ) >> 4 ) << 4;
+	    fy = ( ( gy + 32 ) >> 6 ) << 6;
+	    xp = fx >> 6;
+	    yp = fy >> 6;
+	} else {
+	    x += advances[i];
+	    if ( si->hasPositioning ) {
+		if ( glyphAttributes[i].zeroWidth )
+		    continue;
+		xp += offsets[i].x;
+		yp += offsets[i].y;
+	    }
+	    if ( transform )
+		map( xp, yp, &xp, &yp );
+	    fx = xp << 6;
+	    fy = yp << 6;
 	}
-	if ( transform )
-	    map( xp, yp, &xp, &yp );
 	// as the short coordinates of XftGlyphSpec
 	if ( xp >= SHRT_MAX || xp <= SHRT_MIN || yp >= SHRT_MAX || yp <= SHRT_MIN )
 	    continue;
 	specs[nspecs].glyph = glyphs[i];
-	specs[nspecs].x = xp << 6;
-	specs[nspecs].y = yp << 6;
+	specs[nspecs].x = fx;
+	specs[nspecs].y = fy;
 	if ( ++nspecs == 64 ) {
 	    qt_wl_draw_glyph_specs( gfx, fnt, specs, nspecs, color, device );
 	    nspecs = 0;

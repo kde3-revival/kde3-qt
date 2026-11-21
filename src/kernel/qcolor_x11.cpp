@@ -219,7 +219,9 @@ void QColor::initialize()
     Display *dpy  = QPaintDevice::x11AppDisplay();
     int	     spec = QApplication::colorSpec();
 
-    screencount = ScreenCount( dpy );
+    // without a display (Wayland): one TrueColor screen, the fake visual
+    // that qt_init_wl() sets up
+    screencount = dpy ? ScreenCount( dpy ) : 1;
     screendata = new QColorScreenData*[ screencount ];
 
     int scr;
@@ -232,10 +234,10 @@ void QColor::initialize()
 	int ncols = QPaintDevice::x11AppCells( scr );
 
 	if ( screendata[scr]->g_truecolor ) {
-            if (scr == DefaultScreen(dpy))
+            if (scr == (dpy ? DefaultScreen(dpy) : 0))
                 colormodel = d32;
 	} else {
-            if (scr == DefaultScreen(dpy))
+            if (scr == (dpy ? DefaultScreen(dpy) : 0))
                 colormodel = d8;
 
 	    // Create the g_our_alloc array, which remembers which color pixels
@@ -312,7 +314,7 @@ void QColor::initialize()
     scr = QPaintDevice::x11AppScreen();
 
     // Initialize global color objects
-    if ( QPaintDevice::x11AppDefaultVisual(scr) &&
+    if ( dpy && QPaintDevice::x11AppDefaultVisual(scr) &&
 	 QPaintDevice::x11AppDefaultColormap(scr) ) {
 	globalColors()[blackIdx].setPixel((uint) BlackPixel(dpy, scr));
 	globalColors()[whiteIdx].setPixel((uint) WhitePixel(dpy, scr));

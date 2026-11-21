@@ -66,6 +66,7 @@
 
 #include "qapplication.h"
 #include "qapplication_p.h"
+#include "qplatform_p.h"
 #include "qcolor_p.h"
 #include "qcursor.h"
 #include "qwidget.h"
@@ -2411,8 +2412,26 @@ void QApplication::x11_initialize_style()
 }
 #endif
 
+extern void qt_init_wl( int *argcptr, char **argv );	// qapplication_wl.cpp
+extern void qt_cleanup_wl();
+
 void qt_init( int *argcptr, char **argv, QApplication::Type )
 {
+    qt_choose_platform();
+    if ( QT_WL_LIKELY_X11( qt_wayland ) ) {
+	setlocale( LC_ALL, "" );
+	setlocale( LC_NUMERIC, "C" );
+	if ( argv && argcptr && *argcptr > 0 ) {
+	    const char *p = strrchr( argv[0], '/' );
+	    appName = p ? p + 1 : argv[0];
+	    char *app_class = qstrdup( appName );
+	    if ( app_class[0] )
+		app_class[0] = toupper( app_class[0] );
+	    appClass = app_class;
+	}
+	qt_init_wl( argcptr, argv );
+	return;
+    }
     qt_init_internal( argcptr, argv, 0, 0, 0 );
 }
 
@@ -2428,6 +2447,7 @@ void qt_init( Display *display, Qt::HANDLE visual, Qt::HANDLE colormap )
 
 void qt_cleanup()
 {
+    QT_WL_DISPATCH( qt_cleanup_wl(); return );
     appliedstamp = 0;
 
     if ( app_save_rootinfo )			// root window must keep state

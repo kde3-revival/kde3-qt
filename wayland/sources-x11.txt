@@ -280,3 +280,5 @@ styles/qsgistyle.cpp
 styles/qwindowsstyle.cpp
 styles/qmotifstyle.cpp
 tools/qconfig.cpp
+kernel/qplatform.cpp
+kernel/qapplication_wl.cpp

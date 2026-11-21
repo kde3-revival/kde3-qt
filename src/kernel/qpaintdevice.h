@@ -256,6 +256,8 @@ protected:
 #if defined(Q_WS_X11)
     friend void qt_init_internal( int *, char **, Display *, Qt::HANDLE, Qt::HANDLE );
     friend void qt_cleanup();
+    friend void qt_init_wl( int *, char ** );	// Wayland: fake X11 statics
+    friend void qt_cleanup_wl();
 #endif
 
 private:

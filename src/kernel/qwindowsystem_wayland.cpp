@@ -1792,15 +1792,37 @@ bool qt_wl_has_primary()
 
 static QByteArray receive_data( void *offer, bool primary, QStrList *mimes, const char *fmt );
 
+// The types of another client's offer as Qt sees them: in its order,
+// except that the UTF-8 text type comes first. QTextDrag::decode() takes
+// the first text/ type, and GTK offers "text/plain" (ASCII, the rest
+// escaped) before "text/plain;charset=utf-8" (X11: UTF8_STRING is chosen)
+static const char *offer_format( QStrList *mimes, int i )
+{
+    int n = mimes->count(), utf8 = -1;
+    for ( int k = 0; k < n && utf8 < 0; k++ ) {
+	const char *m = mimes->at( k );
+	if ( !qstricmp( m, "text/plain;charset=utf-8" ) || !qstrcmp( m, "UTF8_STRING" ) )
+	    utf8 = k;
+    }
+    if ( i < 0 || i >= n )
+	return 0;
+    if ( utf8 < 0 )
+	return mimes->at( i );
+    if ( i == 0 )
+	return !qstrcmp( mimes->at( utf8 ), "UTF8_STRING" ) ? "text/plain;charset=UTF-8"
+							   : mimes->at( utf8 );
+    return mimes->at( i <= utf8 ? i - 1 : i );
+}
+
 // The selection of another client as a QMimeSource
 class QWlOfferSource : public QMimeSource
 {
 public:
     QWlOfferSource( QWlSelection *s ) : sel( s ) {}
     const char *format( int i ) const {
-	if ( !sel->offer || !sel->mimes || i < 0 || i >= (int)sel->mimes->count() )
+	if ( !sel->offer || !sel->mimes )
 	    return 0;
-	return sel->mimes->at( i );
+	return offer_format( sel->mimes, i );
     }
     QByteArray encodedData( const char *fmt ) const;
 private:
@@ -1998,9 +2020,9 @@ uint qt_wl_dnd_actions( void *offer, uint *src_actions )
 const char *qt_wl_dnd_format( void *offer, int n )
 {
     QWlDndOffer *o = (QWlDndOffer*)offer;
-    if ( !o || !o->mimes || n < 0 || n >= (int)o->mimes->count() )
+    if ( !o || !o->mimes )
 	return 0;
-    return o->mimes->at( n );
+    return offer_format( o->mimes, n );
 }
 
 QByteArray qt_wl_dnd_data( void *offer, const char *fmt )

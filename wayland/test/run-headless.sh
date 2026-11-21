@@ -22,6 +22,7 @@ unset DISPLAY WAYLAND_DISPLAY
 export XDG_RUNTIME_DIR=$TOP/run XDG_CONFIG_HOME=$TOP/config XDG_DATA_HOME=$TOP/data \
        XDG_CACHE_HOME=$TOP/cache XDG_STATE_HOME=$TOP/state
 export WLTOP=$TOP WLCOMP=$COMP
+export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH=$(dirname "$(readlink -f "$0")")${PYTHONPATH:+:$PYTHONPATH}
 exec dbus-run-session -- bash -c '
   if [ "$WLCOMP" = mutter ]; then

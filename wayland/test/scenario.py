@@ -247,6 +247,11 @@ if 'clipboard' in SECTIONS:
     got(app2, 'ACTIVE: 1', 3)
     time.sleep(1.0)
     wb = Win(d, app2, ((640, 400), (300, 300), (1000, 600)))
+    # GNOME puts it right over the first one: move it aside by its title
+    d.drag(wb.sx + 250, wb.sy + 12, wb.sx + 250 + 300, wb.sy + 12 + 150, steps=15)
+    time.sleep(0.5)
+    wb = Win(d, app2, ((wb.sx + 300 + 200, wb.sy + 150 + 200),))
+    w = Win(d, app, ((w.sx + 100, w.sy + 100),))
     d.click(*wb.at('edit'))
     d.key('ctrl+v')
     ok(got(app2, 'TEXT: copiere$') is not None, 'paste (Ctrl+V) in another process')
@@ -255,6 +260,18 @@ if 'clipboard' in SECTIONS:
     d.key('ctrl+c')
     got(app2, 'CLIPBOARD: copiere din doi')
     shot(d, '15-two-clients.png')
+    # primary selection: select with the mouse in the second client,
+    # middle click in the first one
+    ex, ey, ew, eh = wb.geom['edit']
+    d.key('End')                        # no selection: a press in one starts a drag
+    d.drag(wb.ox + ex + 3, wb.oy + ey + eh // 2, wb.ox + ex + ew - 5, wb.oy + ey + eh // 2, steps=8)
+    time.sleep(0.5)
+    app.mark()
+    d.click(*w.at('edit', 0.5), b=2)
+    ok(got(app, 'TEXT: .*copiere din doi') is not None,
+       'primary selection: mouse selection in one client, middle click in the other')
+    d.click(*wb.at('edit'))
+    time.sleep(0.3)
     app2.close()
     time.sleep(0.5)
     d.click(*w.at('edit'))

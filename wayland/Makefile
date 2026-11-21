@@ -12,7 +12,8 @@ PKGS       := wayland-client wayland-cursor xkbcommon freetype2 fontconfig
 PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS))
 PKG_LIBS   := $(shell pkg-config --libs $(PKGS))
 
-PROTOS  := xdg-shell xdg-decoration-unstable-v1 cursor-shape-v1 tablet-v2
+PROTOS  := xdg-shell xdg-decoration-unstable-v1 cursor-shape-v1 tablet-v2 \
+           primary-selection-unstable-v1 xdg-activation-v1
 PROTO_C := $(PROTOS:%=$(BUILD)/proto/%-protocol.c)
 PROTO_H := $(PROTOS:%=$(BUILD)/proto/%-client-protocol.h)
 

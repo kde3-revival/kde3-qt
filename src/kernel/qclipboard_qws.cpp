@@ -235,8 +235,12 @@ bool QClipboard::event( QEvent *e )
     if ( e->type() != QEvent::Clipboard )
 	return QObject::event( e );
 #ifdef QT_WAYLAND
-    if ( !((QCustomEvent *)e)->data() ) {    // from qt_clipboard_changed()
-	emit dataChanged();
+    // from qt_clipboard_changed(): 0 the clipboard, else the selection
+    if ( ((QCustomEvent *)e)->type() == QEvent::Clipboard ) {
+	if ( ((QCustomEvent *)e)->data() )
+	    emit selectionChanged();
+	else
+	    emit dataChanged();
 	return TRUE;
     }
 #endif
@@ -250,33 +254,95 @@ bool QClipboard::event( QEvent *e )
 }
 
 #ifdef QT_WAYLAND
-extern void qt_wl_clipboard_set( QMimeSource * );
-extern bool qt_wl_clipboard_owned();
-extern QMimeSource *qt_wl_clipboard_offer();
-void qt_clipboard_changed();
+extern void qt_wl_clipboard_set( QMimeSource *, int mode );
+extern bool qt_wl_clipboard_owned( int mode );
+extern bool qt_wl_has_primary();
+extern QMimeSource *qt_wl_clipboard_offer( int mode );
+void qt_clipboard_changed( int mode );
+
+// The primary selection (Mode Selection) beside the clipboard
+static QClipboardData *internalSelData = 0;
+static void cleanupSelectionData()
+{
+    delete internalSelData;
+    internalSelData = 0;
+}
+static QClipboardData *dataFor( int mode )
+{
+    if ( !mode )
+	return clipboardData();
+    if ( !internalSelData ) {
+	internalSelData = new QClipboardData;
+	qAddPostRoutine( cleanupSelectionData );
+    }
+    return internalSelData;
+}
 
 // what we offer to the other clients
-QMimeSource *qt_clipboard_source()
+QMimeSource *qt_clipboard_source( int mode )
 {
-    return internalCbData ? internalCbData->source() : 0;
+    QClipboardData *d = mode ? internalSelData : internalCbData;
+    return d ? d->source() : 0;
 }
 
 // another client took the selection
-void qt_clipboard_lost()
+void qt_clipboard_lost( int mode )
 {
-    if ( internalCbData )
-	internalCbData->clear();
-    qt_clipboard_changed();
+    QClipboardData *d = mode ? internalSelData : internalCbData;
+    if ( d )
+	d->clear();
+    qt_clipboard_changed( mode );
 }
 
-void qt_clipboard_changed()
+void qt_clipboard_changed( int mode )
 {
     if ( qApp ) {
-	QCustomEvent e( QEvent::Clipboard, 0 );
+	static int marker;
+	QCustomEvent e( QEvent::Clipboard, mode ? &marker : 0 );
 	QApplication::sendEvent( QApplication::clipboard(), &e );
     }
 }
-#endif
+
+QMimeSource* QClipboard::data( Mode mode ) const
+{
+    if ( mode == Selection && !qt_wl_has_primary() )
+	return 0;
+    if ( !qt_wl_clipboard_owned( mode ) )
+	return qt_wl_clipboard_offer( mode );
+    return dataFor( mode )->source();
+}
+
+void QClipboard::setData( QMimeSource* src, Mode mode )
+{
+    if ( mode == Selection && !qt_wl_has_primary() ) {
+	delete src;
+	return;
+    }
+    setupOwner();
+    dataFor( mode )->setSource( src );
+    qt_wl_clipboard_set( src, mode );
+    if ( mode == Selection )
+	emit selectionChanged();
+    else
+	emit dataChanged();
+}
+
+bool QClipboard::supportsSelection() const
+{
+    return qt_wl_has_primary();
+}
+
+bool QClipboard::ownsSelection() const
+{
+    return qt_wl_clipboard_owned( Selection );
+}
+
+bool QClipboard::ownsClipboard() const
+{
+    return qt_wl_clipboard_owned( Clipboard );
+}
+
+#else // QT_WAYLAND
 
 #ifndef QT_NO_MIMECLIPBOARD
 QMimeSource* QClipboard::data( Mode mode ) const
@@ -284,10 +350,6 @@ QMimeSource* QClipboard::data( Mode mode ) const
     if ( mode != Clipboard ) return 0;
 
     QClipboardData *d = clipboardData();
-#ifdef QT_WAYLAND
-    if ( !qt_wl_clipboard_owned() )
-	return qt_wl_clipboard_offer();
-#endif
     return d->source();
 }
 
@@ -299,9 +361,6 @@ void QClipboard::setData( QMimeSource* src, Mode mode )
     setupOwner();
 
     d->setSource( src );
-#ifdef QT_WAYLAND
-    qt_wl_clipboard_set( src );
-#endif
     emit dataChanged();
 }
 #endif
@@ -320,13 +379,11 @@ bool QClipboard::ownsSelection() const
 
 bool QClipboard::ownsClipboard() const
 {
-#ifdef QT_WAYLAND
-    return qt_wl_clipboard_owned();
-#else
     qWarning("QClipboard::ownsClipboard: UNIMPLEMENTED!");
     return FALSE;
-#endif
 }
+
+#endif // QT_WAYLAND
 
 
 void QClipboard::setSelectionMode(bool)

@@ -54,6 +54,8 @@
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "cursor-shape-v1-client-protocol.h"
+#include "primary-selection-unstable-v1-client-protocol.h"
+#include "xdg-activation-v1-client-protocol.h"
 
 #include <sys/mman.h>
 #include <sys/time.h>
@@ -140,6 +142,8 @@ struct QWlDisplay {
 
     QIntDict<QWlWindow> windows;
     QWlWindow *ptrwin, *keywin;
+    QWlWindow *grabwin;         // being moved or resized by the compositor
+    QWlWindow *pending_out;     // its focus out, held back during the grab
     double px, py;
     int buttons;                // Qt button state
     int mods;                   // Qt modifier state (ShiftButton...)
@@ -462,6 +466,42 @@ static QWlWindow *popup_parent( QWidget *w )
     return 0;
 }
 
+/*****************************************************************************
+  Activation (xdg-activation-v1): the first window takes the token of the
+  launcher ($XDG_ACTIVATION_TOKEN); later windows (dialogs) and
+  QWidget::setActiveWindow() ask for a token with the serial of the last
+  input in our focused window, as GTK does.  Without it, GNOME may only
+  say that the window "is ready".
+ *****************************************************************************/
+
+static xdg_activation_v1 *wl_activation = 0;
+
+static void token_done( void *data, xdg_activation_token_v1 *t, const char *token )
+{
+    QWlWindow *win = wl->windows.find( (int)(long)data );
+    if ( win && win->surface && win->toplevel ) {
+	WLDBG( "activate %d", win->id );
+	xdg_activation_v1_activate( wl_activation, token, win->surface );
+    }
+    xdg_activation_token_v1_destroy( t );
+}
+static const xdg_activation_token_v1_listener token_listener = { token_done };
+
+static void request_activation( QWlWindow *win )
+{
+    if ( !wl_activation || !win->toplevel || win == wl->keywin )
+	return;
+    xdg_activation_token_v1 *t = xdg_activation_v1_get_activation_token( wl_activation );
+    xdg_activation_token_v1_add_listener( t, &token_listener, (void*)(long)win->id );
+    if ( wl->input_serial )
+	xdg_activation_token_v1_set_serial( t, wl->input_serial, wl->seat );
+    if ( wl->keywin && wl->keywin->surface )
+	xdg_activation_token_v1_set_surface( t, wl->keywin->surface );
+    QCString appid = qApp ? QCString( qApp->name() ) : QCString( "qt3" );
+    xdg_activation_token_v1_set_app_id( t, appid );
+    xdg_activation_token_v1_commit( t );
+}
+
 static void map_window( QWlWindow *win, QWidget *w )
 {
     win->surface = wl_compositor_create_surface( wl->compositor );
@@ -524,6 +564,16 @@ static void map_window( QWlWindow *win, QWidget *w )
 	WLDBG( "map toplevel %d %dx%d", win->id, win->mw, win->mh );
     }
     wl_surface_commit( win->surface );     // no buffer: asks for the first configure
+    if ( win->toplevel && wl_activation ) {
+	const char *token = getenv( "XDG_ACTIVATION_TOKEN" );
+	if ( token && *token ) {
+	    WLDBG( "activate %d with the launcher's token", win->id );
+	    xdg_activation_v1_activate( wl_activation, token, win->surface );
+	    unsetenv( "XDG_ACTIVATION_TOKEN" );     // once, not for our children
+	} else if ( wl->keywin ) {
+	    request_activation( win );
+	}
+    }
     static uint map_counter = 0;
     win->map_order = ++map_counter;
     win->mapped = TRUE;
@@ -646,10 +696,13 @@ void QWSServer::destroy_region( const QWSRegionDestroyCommand *cmd )
     wl->props.removeProperties( id );
 }
 
-void QWSServer::request_focus( const QWSRequestFocusCommand * )
+void QWSServer::request_focus( const QWSRequestFocusCommand *cmd )
 {
-    // Wayland gives the focus, a client cannot take it (xdg-activation is
-    // the way for a new window); the focus events come from wl_keyboard.
+    // Wayland gives the focus, a client can only ask for it (xdg-activation);
+    // the focus events come from wl_keyboard.
+    QWlWindow *win = find_window( cmd->simpleData.windowid, FALSE );
+    if ( cmd->simpleData.flag && win && win->mapped && win->configured )
+	request_activation( win );
 }
 
 void QWSServer::set_altitude( const QWSChangeAltitudeCommand *cmd )
@@ -825,8 +878,10 @@ void qt_wl_flush()
 void qt_wl_begin_move( QWidget *tlw )
 {
     QWlWindow *win = find_window( tlw->winId(), FALSE );
-    if ( win && win->toplevel )
+    if ( win && win->toplevel ) {
 	xdg_toplevel_move( win->toplevel, wl->seat, wl->ptr_serial );
+	wl->grabwin = win;
+    }
     wl->buttons = 0;  // the compositor takes the pointer: no release for us
 }
 
@@ -847,6 +902,7 @@ void qt_wl_begin_resize( QWidget *tlw, int r )
     case QWSDecoration::BottomRight: e = XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT; break;
     }
     xdg_toplevel_resize( win->toplevel, wl->seat, wl->ptr_serial, e );
+    wl->grabwin = win;
     wl->buttons = 0;
 }
 
@@ -997,10 +1053,14 @@ static void send_mouse( QWlWindow *win )
     qt_client_enqueue( &event );
 }
 
+static void end_grab_op();
+
 static void pointer_enter( void *, wl_pointer *, uint32_t serial, wl_surface *s,
 			   wl_fixed_t x, wl_fixed_t y )
 {
     wl->enter_serial = serial;
+    if ( wl->grabwin )
+	end_grab_op();
     wl->ptrwin = s ? (QWlWindow*)wl_surface_get_user_data( s ) : 0;
     wl->px = wl_fixed_to_double( x );
     wl->py = wl_fixed_to_double( y );
@@ -1010,6 +1070,8 @@ static void pointer_enter( void *, wl_pointer *, uint32_t serial, wl_surface *s,
 }
 static void pointer_motion( void *, wl_pointer *, uint32_t, wl_fixed_t x, wl_fixed_t y )
 {
+    if ( wl->grabwin )
+	end_grab_op();
     wl->px = wl_fixed_to_double( x );
     wl->py = wl_fixed_to_double( y );
     send_mouse( wl->ptrwin );
@@ -1022,6 +1084,8 @@ static void pointer_button( void *, wl_pointer *, uint32_t serial, uint32_t,
 	    button == BTN_MIDDLE ? Qt::MidButton : 0;
     if ( !b )
 	return;
+    if ( wl->grabwin )
+	end_grab_op();
     wl->ptr_serial = wl->input_serial = serial;
     if ( state == WL_POINTER_BUTTON_STATE_PRESSED ) {
 	// popup grabs need the serial of the press (mutter: the implicit
@@ -1361,6 +1425,8 @@ static void keyboard_enter( void *, wl_keyboard *, uint32_t serial, wl_surface *
     while ( win && win->popup && win->parent )
 	win = win->parent;
     wl->keywin = win;
+    if ( win == wl->pending_out )
+	wl->pending_out = 0;
     send_focus( win, TRUE );
 }
 static void keyboard_leave( void *, wl_keyboard *, uint32_t, wl_surface *s )
@@ -1372,10 +1438,34 @@ static void keyboard_leave( void *, wl_keyboard *, uint32_t, wl_surface *s )
     wl->repeat_key = 0;
     if ( repeater ) repeater->stop();
     if ( win && !win->popup ) {
-	send_focus( win, FALSE );
+	// mutter takes the keyboard while it moves or resizes the window: the
+	// title bar would turn inactive for that time; the focus out waits
+	// until the grab ends (the pointer comes back to us)
+	if ( win == wl->grabwin )
+	    wl->pending_out = win;
+	else
+	    send_focus( win, FALSE );
 	if ( wl->keywin == win )
 	    wl->keywin = 0;
     }
+}
+
+// The compositor's move/resize ended: a held back focus out goes now,
+// unless the focus came back to that window
+static void flush_pending_out()
+{
+    if ( wl && wl->pending_out && wl->pending_out != wl->keywin && !wl->grabwin ) {
+	send_focus( wl->pending_out, FALSE );
+	wl->pending_out = 0;
+    }
+}
+
+static void end_grab_op()
+{
+    // the keyboard enter usually follows the pointer's: decide later
+    wl->grabwin = 0;
+    if ( wl->pending_out )
+	new QWlDeferred( flush_pending_out );
 }
 static void keyboard_key( void *, wl_keyboard *, uint32_t serial, uint32_t, uint32_t key,
 			  uint32_t state )
@@ -1421,28 +1511,42 @@ static const wl_keyboard_listener keyboard_listener = {
 };
 
 /*****************************************************************************
-  Clipboard (wl_data_device)
+  Clipboard (wl_data_device) and primary selection (primary-selection-v1)
 
   Copy: QClipboard::setData keeps the QMimeSource (qclipboard_qws.cpp) and
-  calls qt_wl_clipboard_set, which offers its formats in a wl_data_source
+  calls qt_wl_clipboard_set, which offers its formats in a data source
   (text also under the usual X11 names); the compositor asks for the data
-  with wl_data_source.send.  Paste: the offer of the current selection
-  (wl_data_device.selection) is a QMimeSource whose encodedData() reads the
-  pipe from the other client.  While we own the selection QClipboard
-  answers from its own source, never through the compositor.
+  with send.  Paste: the offer of the current selection is a QMimeSource
+  whose encodedData() reads the pipe from the other client.  While we own
+  a selection QClipboard answers from its own source, never through the
+  compositor.  The two protocols are the same in shape: one set of code,
+  with the requests of each behind a few function pointers.
  *****************************************************************************/
 
-extern QMimeSource *qt_clipboard_source();      // qclipboard_qws.cpp
-extern void qt_clipboard_lost();
-extern void qt_clipboard_changed();
-
-static wl_data_source *wl_source = 0;          // what we offer
-static wl_data_offer *wl_selection = 0;         // what we can paste
-static QStrList *wl_selection_mimes = 0;
-static QStrList *wl_new_mimes = 0;              // types of the offer being announced
+extern QMimeSource *qt_clipboard_source( int mode );    // qclipboard_qws.cpp
+extern void qt_clipboard_lost( int mode );
+extern void qt_clipboard_changed( int mode );
+static void qt_clipboard_lost_clipboard() { qt_clipboard_lost( 0 ); }
+static void qt_clipboard_lost_primary() { qt_clipboard_lost( 1 ); }
+static void qt_clipboard_changed_clipboard() { qt_clipboard_changed( 0 ); }
+static void qt_clipboard_changed_primary() { qt_clipboard_changed( 1 ); }
 
 static const char *text_aliases[] = { "text/plain;charset=utf-8", "UTF8_STRING",
 				      "text/plain", "TEXT", "STRING", 0 };
+
+struct QWlSelection {
+    int mode;                   // QClipboard::Clipboard / Selection
+    void *source;               // wl_data_source / zwp_primary_selection_source_v1 we offer
+    void *offer;                // the offer of the current selection
+    QStrList *mimes;            // its types
+    QStrList *new_mimes;        // types of the offer being announced
+    void *new_offer;
+    QWlSelection( int m ) : mode( m ), source( 0 ), offer( 0 ), mimes( 0 ),
+			    new_mimes( 0 ), new_offer( 0 ) {}
+};
+static QWlSelection wl_clip( 0 ), wl_prim( 1 );
+static zwp_primary_selection_device_manager_v1 *wl_pmgr = 0;
+static zwp_primary_selection_device_v1 *wl_pdev = 0;
 
 static QCString qt_format_for( const char *mime )
 {
@@ -1454,10 +1558,10 @@ static QCString qt_format_for( const char *mime )
     return m;
 }
 
-static void source_target( void *, wl_data_source *, const char * ) {}
-static void source_send( void *, wl_data_source *, const char *mime, int32_t fd )
+// The compositor wants our data for another client
+static void selection_send( QWlSelection *sel, const char *mime, int fd )
 {
-    QMimeSource *src = qt_clipboard_source();
+    QMimeSource *src = qt_clipboard_source( sel->mode );
     QByteArray data;
     if ( src ) {
 	QCString f = qt_format_for( mime );
@@ -1465,7 +1569,7 @@ static void source_send( void *, wl_data_source *, const char *mime, int32_t fd 
 	if ( data.isEmpty() && f.left( 10 ) == "text/plain" )
 	    data = src->encodedData( "text/plain" );
     }
-    WLDBG( "clipboard: send %s, %d bytes", mime, data.size() );
+    WLDBG( "%s: send %s, %d bytes", sel->mode ? "primary" : "clipboard", mime, data.size() );
     // the reader is another client: blocking writes are fine
     fcntl( fd, F_SETFL, fcntl( fd, F_GETFL ) & ~O_NONBLOCK );
     uint done = 0;
@@ -1479,14 +1583,28 @@ static void source_send( void *, wl_data_source *, const char *mime, int32_t fd 
     }
     close( fd );
 }
+
+static void selection_lost( QWlSelection *sel )
+{
+    WLDBG( "%s: lost", sel->mode ? "primary" : "clipboard" );
+    sel->source = 0;
+    if ( sel->mode )
+	new QWlDeferred( qt_clipboard_lost_primary );
+    else
+	new QWlDeferred( qt_clipboard_lost_clipboard );
+}
+
+// wl_data_source
+static void source_target( void *, wl_data_source *, const char * ) {}
+static void source_send( void *, wl_data_source *, const char *mime, int32_t fd )
+{
+    selection_send( &wl_clip, mime, fd );
+}
 static void source_cancelled( void *, wl_data_source *src )
 {
-    WLDBG( "clipboard: lost" );
     wl_data_source_destroy( src );
-    if ( src == wl_source ) {
-	wl_source = 0;
-	new QWlDeferred( qt_clipboard_lost );
-    }
+    if ( src == wl_clip.source )
+	selection_lost( &wl_clip );
 }
 static void source_dnd_drop( void *, wl_data_source * ) {}
 static void source_dnd_finished( void *, wl_data_source * ) {}
@@ -1496,114 +1614,204 @@ static const wl_data_source_listener source_listener = {
     source_action
 };
 
-void qt_wl_clipboard_set( QMimeSource *src )
+// zwp_primary_selection_source_v1
+static void psource_send( void *, zwp_primary_selection_source_v1 *, const char *mime, int32_t fd )
 {
-    if ( !wl || !wl->ddev )
-	return;
-    if ( wl_source ) {
-	wl_data_source_destroy( wl_source );
-	wl_source = 0;
+    selection_send( &wl_prim, mime, fd );
+}
+static void psource_cancelled( void *, zwp_primary_selection_source_v1 *src )
+{
+    zwp_primary_selection_source_v1_destroy( src );
+    if ( src == wl_prim.source )
+	selection_lost( &wl_prim );
+}
+static const zwp_primary_selection_source_v1_listener psource_listener = {
+    psource_send, psource_cancelled
+};
+
+static QStrList offered_types( QMimeSource *src )
+{
+    QStrList l( TRUE );
+    bool text = FALSE;
+    const char *f;
+    for ( int i = 0; ( f = src->format( i ) ); i++ ) {
+	if ( !qstrnicmp( f, "text/plain", 10 ) )
+	    text = TRUE;
+	else
+	    l.append( f );
     }
-    if ( src ) {
-	wl_source = wl_data_device_manager_create_data_source( wl->ddm );
-	wl_data_source_add_listener( wl_source, &source_listener, 0 );
-	bool text = FALSE;
-	const char *f;
-	for ( int i = 0; ( f = src->format( i ) ); i++ ) {
-	    if ( !qstrnicmp( f, "text/plain", 10 ) )
-		text = TRUE;
-	    else
-		wl_data_source_offer( wl_source, f );
-	}
-	if ( text )
-	    for ( int i = 0; text_aliases[i]; i++ )
-		wl_data_source_offer( wl_source, text_aliases[i] );
-    }
-    // a null source clears the selection
-    wl_data_device_set_selection( wl->ddev, wl_source, wl->input_serial );
-    wl_display_flush( wl->display );
-    WLDBG( "clipboard: set (serial %u)", wl->input_serial );
+    if ( text )
+	for ( int i = 0; text_aliases[i]; i++ )
+	    l.append( text_aliases[i] );
+    return l;
 }
 
-bool qt_wl_clipboard_owned()
+void qt_wl_clipboard_set( QMimeSource *src, int mode )
 {
-    return wl_source != 0;
+    if ( !wl )
+	return;
+    if ( mode == 0 && wl->ddev ) {
+	if ( wl_clip.source )
+	    wl_data_source_destroy( (wl_data_source*)wl_clip.source );
+	wl_data_source *ws = 0;
+	if ( src ) {
+	    ws = wl_data_device_manager_create_data_source( wl->ddm );
+	    wl_data_source_add_listener( ws, &source_listener, 0 );
+	    QStrList l = offered_types( src );
+	    for ( const char *m = l.first(); m; m = l.next() )
+		wl_data_source_offer( ws, m );
+	}
+	wl_clip.source = ws;
+	// a null source clears the selection
+	wl_data_device_set_selection( wl->ddev, ws, wl->input_serial );
+    } else if ( mode == 1 && wl_pdev ) {
+	if ( wl_prim.source )
+	    zwp_primary_selection_source_v1_destroy( (zwp_primary_selection_source_v1*)wl_prim.source );
+	zwp_primary_selection_source_v1 *ps = 0;
+	if ( src ) {
+	    ps = zwp_primary_selection_device_manager_v1_create_source( wl_pmgr );
+	    zwp_primary_selection_source_v1_add_listener( ps, &psource_listener, 0 );
+	    QStrList l = offered_types( src );
+	    for ( const char *m = l.first(); m; m = l.next() )
+		zwp_primary_selection_source_v1_offer( ps, m );
+	}
+	wl_prim.source = ps;
+	zwp_primary_selection_device_v1_set_selection( wl_pdev, ps, wl->input_serial );
+    }
+    wl_display_flush( wl->display );
+    WLDBG( "%s: set (serial %u)", mode ? "primary" : "clipboard", wl->input_serial );
+}
+
+bool qt_wl_clipboard_owned( int mode )
+{
+    return ( mode ? wl_prim.source : wl_clip.source ) != 0;
+}
+
+bool qt_wl_has_primary()
+{
+    return wl_pdev != 0;
 }
 
 // The selection of another client as a QMimeSource
 class QWlOfferSource : public QMimeSource
 {
 public:
+    QWlOfferSource( QWlSelection *s ) : sel( s ) {}
     const char *format( int i ) const {
-	if ( !wl_selection || !wl_selection_mimes || i < 0 ||
-	     i >= (int)wl_selection_mimes->count() )
+	if ( !sel->offer || !sel->mimes || i < 0 || i >= (int)sel->mimes->count() )
 	    return 0;
-	return wl_selection_mimes->at( i );
+	return sel->mimes->at( i );
     }
-    QByteArray encodedData( const char *fmt ) const {
-	QByteArray res;
-	if ( !wl_selection || !wl_selection_mimes )
-	    return res;
-	// the offered type: as asked, or a text alias of it
-	const char *mime = 0;
-	for ( const char *m = wl_selection_mimes->first(); m && !mime;
-	      m = wl_selection_mimes->next() )
-	    if ( !qstricmp( m, fmt ) )
-		mime = m;
-	if ( !mime && !qstrnicmp( fmt, "text/plain", 10 ) ) {
-	    bool utf8 = QCString( fmt ).lower().contains( "utf-8" ) || !qstricmp( fmt, "text/plain" );
-	    for ( int i = 0; text_aliases[i] && !mime; i++ )
-		if ( utf8 || i >= 2 )
-		    for ( const char *m = wl_selection_mimes->first(); m && !mime;
-			  m = wl_selection_mimes->next() )
-			if ( !qstricmp( m, text_aliases[i] ) )
-			    mime = m;
-	}
-	if ( !mime )
-	    return res;
-	int p[2];
-	if ( pipe2( p, O_CLOEXEC ) < 0 )
-	    return res;
-	wl_data_offer_receive( wl_selection, mime, p[1] );
-	close( p[1] );
-	wl_display_flush( wl->display );
-	char buf[4096];
-	for ( ;; ) {
-	    pollfd pfd = { p[0], POLLIN, 0 };
-	    int r = poll( &pfd, 1, 2000 );
-	    if ( r < 0 && errno == EINTR )
-		continue;
-	    if ( r <= 0 )
-		break;          // the other client does not answer
-	    ssize_t n = read( p[0], buf, sizeof(buf) );
-	    if ( n < 0 && errno == EINTR )
-		continue;
-	    if ( n <= 0 )
-		break;
-	    uint old = res.size();
-	    res.resize( old + n );
-	    memcpy( res.data() + old, buf, n );
-	}
-	close( p[0] );
-	WLDBG( "clipboard: received %s, %d bytes", mime, res.size() );
-	return res;
-    }
+    QByteArray encodedData( const char *fmt ) const;
+private:
+    QWlSelection *sel;
 };
-static QWlOfferSource *wl_offer_source = 0;
 
-QMimeSource *qt_wl_clipboard_offer()
+QByteArray QWlOfferSource::encodedData( const char *fmt ) const
 {
-    if ( !wl_selection )
-	return 0;
-    if ( !wl_offer_source )
-	wl_offer_source = new QWlOfferSource;
-    return wl_offer_source;
+    QByteArray res;
+    if ( !sel->offer || !sel->mimes )
+	return res;
+    // the offered type: as asked, or a text alias of it
+    const char *mime = 0;
+    for ( const char *m = sel->mimes->first(); m && !mime; m = sel->mimes->next() )
+	if ( !qstricmp( m, fmt ) )
+	    mime = m;
+    if ( !mime && !qstrnicmp( fmt, "text/plain", 10 ) ) {
+	bool utf8 = QCString( fmt ).lower().contains( "utf-8" ) || !qstricmp( fmt, "text/plain" );
+	for ( int i = 0; text_aliases[i] && !mime; i++ )
+	    if ( utf8 || i >= 2 )
+		for ( const char *m = sel->mimes->first(); m && !mime; m = sel->mimes->next() )
+		    if ( !qstricmp( m, text_aliases[i] ) )
+			mime = m;
+    }
+    if ( !mime )
+	return res;
+    int p[2];
+    if ( pipe2( p, O_CLOEXEC ) < 0 )
+	return res;
+    if ( sel->mode )
+	zwp_primary_selection_offer_v1_receive( (zwp_primary_selection_offer_v1*)sel->offer, mime, p[1] );
+    else
+	wl_data_offer_receive( (wl_data_offer*)sel->offer, mime, p[1] );
+    close( p[1] );
+    wl_display_flush( wl->display );
+    char buf[4096];
+    for ( ;; ) {
+	pollfd pfd = { p[0], POLLIN, 0 };
+	int r = poll( &pfd, 1, 2000 );
+	if ( r < 0 && errno == EINTR )
+	    continue;
+	if ( r <= 0 )
+	    break;              // the other client does not answer
+	ssize_t n = read( p[0], buf, sizeof(buf) );
+	if ( n < 0 && errno == EINTR )
+	    continue;
+	if ( n <= 0 )
+	    break;
+	uint old = res.size();
+	res.resize( old + n );
+	memcpy( res.data() + old, buf, n );
+    }
+    close( p[0] );
+    WLDBG( "%s: received %s, %d bytes", sel->mode ? "primary" : "clipboard", mime, res.size() );
+    return res;
 }
 
-static void offer_offer( void *, wl_data_offer *, const char *mime )
+QMimeSource *qt_wl_clipboard_offer( int mode )
 {
-    if ( wl_new_mimes )
-	wl_new_mimes->append( mime );
+    static QWlOfferSource *clip = 0, *prim = 0;
+    QWlSelection *sel = mode ? &wl_prim : &wl_clip;
+    if ( !sel->offer )
+	return 0;
+    QWlOfferSource *&o = mode ? prim : clip;
+    if ( !o )
+	o = new QWlOfferSource( sel );
+    return o;
+}
+
+// A new offer: its types follow, then selection (or a drag) names it
+static void new_offer( QWlSelection *sel, void *offer )
+{
+    delete sel->new_mimes;
+    sel->new_mimes = new QStrList( TRUE );
+    sel->new_offer = offer;
+}
+
+static void offer_type( QWlSelection *sel, void *offer, const char *mime )
+{
+    if ( sel->new_mimes && offer == sel->new_offer )
+	sel->new_mimes->append( mime );
+}
+
+static void set_selection( QWlSelection *sel, void *offer, void (*destroy)( void * ) )
+{
+    if ( sel->offer )
+	destroy( sel->offer );
+    sel->offer = offer;
+    delete sel->mimes;
+    sel->mimes = 0;
+    if ( offer && offer == sel->new_offer ) {
+	sel->mimes = sel->new_mimes;
+	sel->new_mimes = 0;
+	sel->new_offer = 0;
+    }
+    WLDBG( "%s: selection %p, %d types%s", sel->mode ? "primary" : "clipboard", offer,
+	   sel->mimes ? (int)sel->mimes->count() : 0, sel->source ? " (ours)" : "" );
+    if ( !sel->source )
+	new QWlDeferred( sel->mode ? qt_clipboard_changed_primary : qt_clipboard_changed_clipboard );
+}
+
+static void destroy_data_offer( void *o ) { wl_data_offer_destroy( (wl_data_offer*)o ); }
+static void destroy_primary_offer( void *o )
+{
+    zwp_primary_selection_offer_v1_destroy( (zwp_primary_selection_offer_v1*)o );
+}
+
+// wl_data_offer, wl_data_device
+static void offer_offer( void *, wl_data_offer *o, const char *mime )
+{
+    offer_type( &wl_clip, o, mime );
 }
 static void offer_source_actions( void *, wl_data_offer *, uint32_t ) {}
 static void offer_action( void *, wl_data_offer *, uint32_t ) {}
@@ -1613,9 +1821,7 @@ static const wl_data_offer_listener offer_listener = {
 
 static void ddev_data_offer( void *, wl_data_device *, wl_data_offer *offer )
 {
-    // a new offer; its types follow, then selection (or a drag) names it
-    delete wl_new_mimes;
-    wl_new_mimes = new QStrList( TRUE );
+    new_offer( &wl_clip, offer );
     wl_data_offer_add_listener( offer, &offer_listener, 0 );
 }
 static void ddev_enter( void *, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t,
@@ -1629,21 +1835,32 @@ static void ddev_motion( void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixe
 static void ddev_drop( void *, wl_data_device * ) {}
 static void ddev_selection( void *, wl_data_device *, wl_data_offer *offer )
 {
-    if ( wl_selection )
-	wl_data_offer_destroy( wl_selection );
-    wl_selection = offer;
-    delete wl_selection_mimes;
-    wl_selection_mimes = offer ? wl_new_mimes : 0;
-    if ( offer )
-	wl_new_mimes = 0;
-    WLDBG( "clipboard: selection %p, %d types%s", (void*)offer,
-	   wl_selection_mimes ? (int)wl_selection_mimes->count() : 0,
-	   wl_source ? " (ours)" : "" );
-    if ( !wl_source )
-	new QWlDeferred( qt_clipboard_changed );
+    set_selection( &wl_clip, offer, destroy_data_offer );
 }
 static const wl_data_device_listener ddev_listener = {
     ddev_data_offer, ddev_enter, ddev_leave, ddev_motion, ddev_drop, ddev_selection
+};
+
+// zwp_primary_selection_offer_v1, zwp_primary_selection_device_v1
+static void poffer_offer( void *, zwp_primary_selection_offer_v1 *o, const char *mime )
+{
+    offer_type( &wl_prim, o, mime );
+}
+static const zwp_primary_selection_offer_v1_listener poffer_listener = { poffer_offer };
+
+static void pdev_data_offer( void *, zwp_primary_selection_device_v1 *,
+			     zwp_primary_selection_offer_v1 *offer )
+{
+    new_offer( &wl_prim, offer );
+    zwp_primary_selection_offer_v1_add_listener( offer, &poffer_listener, 0 );
+}
+static void pdev_selection( void *, zwp_primary_selection_device_v1 *,
+			    zwp_primary_selection_offer_v1 *offer )
+{
+    set_selection( &wl_prim, offer, destroy_primary_offer );
+}
+static const zwp_primary_selection_device_v1_listener pdev_listener = {
+    pdev_data_offer, pdev_selection
 };
 
 /*****************************************************************************
@@ -1661,6 +1878,10 @@ static void seat_caps( void *, wl_seat *seat, uint32_t caps )
     if ( wl->ddm && !wl->ddev ) {
 	wl->ddev = wl_data_device_manager_get_data_device( wl->ddm, seat );
 	wl_data_device_add_listener( wl->ddev, &ddev_listener, 0 );
+    }
+    if ( wl_pmgr && !wl_pdev ) {
+	wl_pdev = zwp_primary_selection_device_manager_v1_get_device( wl_pmgr, seat );
+	zwp_primary_selection_device_v1_add_listener( wl_pdev, &pdev_listener, 0 );
     }
     if ( (caps & WL_SEAT_CAPABILITY_KEYBOARD) && !wl->keyboard ) {
 	wl->keyboard = wl_seat_get_keyboard( seat );
@@ -1709,6 +1930,10 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
     else if ( !strcmp( iface, wp_cursor_shape_manager_v1_interface.name ) &&
 	      !getenv( "QT_WAYLAND_NO_CURSOR_SHAPE" ) )
 	wl->cursormgr = (wp_cursor_shape_manager_v1*)wl_registry_bind( reg, name, &wp_cursor_shape_manager_v1_interface, 1 );
+    else if ( !strcmp( iface, xdg_activation_v1_interface.name ) )
+	wl_activation = (xdg_activation_v1*)wl_registry_bind( reg, name, &xdg_activation_v1_interface, 1 );
+    else if ( !strcmp( iface, zwp_primary_selection_device_manager_v1_interface.name ) )
+	wl_pmgr = (zwp_primary_selection_device_manager_v1*)wl_registry_bind( reg, name, &zwp_primary_selection_device_manager_v1_interface, 1 );
     else if ( !strcmp( iface, wl_data_device_manager_interface.name ) )
 	wl->ddm = (wl_data_device_manager*)wl_registry_bind( reg, name, &wl_data_device_manager_interface, QMIN( version, 3u ) );
 }
@@ -1757,7 +1982,7 @@ void QWSServer::startup( int )
     wl->registry = 0; wl->compositor = 0; wl->shm = 0; wl->wmbase = 0; wl->seat = 0;
     wl->pointer = 0; wl->keyboard = 0; wl->decomgr = 0; wl->cursormgr = 0; wl->shapedev = 0;
     wl->output = 0; wl->out_w = 1920; wl->out_h = 1080; wl->out_scale = 1;
-    wl->ptrwin = wl->keywin = 0; wl->px = wl->py = 0; wl->buttons = wl->mods = 0;
+    wl->ptrwin = wl->keywin = wl->grabwin = wl->pending_out = 0; wl->px = wl->py = 0; wl->buttons = wl->mods = 0;
     wl->ptr_serial = wl->input_serial = wl->enter_serial = wl->grab_serial = 0;
     wl->shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT; wl->ctheme = 0; wl->csurface = 0;
     wl->ddm = 0; wl->ddev = 0; memset( wl->swallowed, 0, sizeof(wl->swallowed) );

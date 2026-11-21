@@ -116,3 +116,9 @@ $(BUILD)/bin/rt%: $(SRCROOT)/wayland/test/rt%.cpp $(LIB)
 	$(CXX) $(CXXFLAGS) -o $@ $< -L$(BUILD)/lib -lkde3-qt -Wl,-rpath,'$$ORIGIN/../lib' -Wl,--no-undefined
 test: $(RTTESTS)
 
+# rthb (step 5, Wayland): the HarfBuzz font of the FreeType engine against
+# Qt's shaping; uses the private headers and HarfBuzz
+$(BUILD)/bin/rthb: $(SRCROOT)/wayland/test/rthb.cpp $(LIB)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -o $@ $< -L$(BUILD)/lib -lkde3-qt -lharfbuzz -Wl,-rpath,'$$ORIGIN/../lib' -Wl,--no-undefined
+test: $(BUILD)/bin/rthb

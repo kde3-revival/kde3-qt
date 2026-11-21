@@ -237,6 +237,39 @@ static void patterns()
     save( pm, "x-patterns" );
 }
 
+static void patternsWithPen()
+{
+    QPixmap pm = canvas( 140, 60 );
+    QPainter p( &pm );
+    p.setPen( Qt::darkRed );
+    for ( int i = 0; i < 14; i++ ) {
+	if ( i == 7 )
+	    p.setBrushOrigin( 3, 5 );
+	p.setBrush( QBrush( Qt::blue, (Qt::BrushStyle)( Qt::Dense1Pattern + ( i * 5 ) % 13 ) ) );
+	p.drawRect( ( i % 7 ) * 20 + 1, ( i / 7 ) * 30 + 2, 17, 25 );
+    }
+    p.end();
+    save( pm, "x-patterns-pen" );
+}
+
+static void patternShapes()
+{
+    QPixmap pm = canvas( 120, 60 );
+    QPainter p( &pm );
+    p.setPen( Qt::black );
+    p.setBrush( QBrush( Qt::darkGreen, Qt::DiagCrossPattern ) );
+    p.drawEllipse( 4, 4, 50, 50 );
+    p.setBrushOrigin( 2, 1 );
+    p.setBrush( QBrush( Qt::red, Qt::Dense5Pattern ) );
+    QPointArray tri( 3 );
+    tri.setPoint( 0, 60, 55 );
+    tri.setPoint( 1, 90, 5 );
+    tri.setPoint( 2, 115, 55 );
+    p.drawPolygon( tri );
+    p.end();
+    save( pm, "t-pattern-shapes" );
+}
+
 static void opaquePatterns()
 {
     QPixmap pm = canvas( 80, 40 );
@@ -437,6 +470,8 @@ int main( int argc, char **argv )
     rops();
     bitmaps();
     patterns();
+    patternsWithPen();
+    patternShapes();
     opaquePatterns();
     pixmapBrush();
     focusRect();

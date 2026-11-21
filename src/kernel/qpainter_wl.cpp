@@ -465,6 +465,7 @@ void QPainter::drawPolyInternal_wl( const QPointArray &a, bool close )
     bool do_close = close && !(x1 == x2 && y1 == y2);
 
     if ( close && cbrush.style() != NoBrush ) {	// filled polygon
+	gfx->setBrushOffset( -bro.x(), -bro.y() );	// the spans add their x
 	// QGfxRaster::drawPolygon() draws the outline with the pen too
 	gfx->drawPolygon( a, FALSE, 0, a.size() );
 	return;
@@ -594,8 +595,6 @@ void QPainter::drawRect_wl( int x, int y, int w, int h )
 	fix_neg_rect( &x, &y, &w, &h );
     }
 
-    gfx->setBrushOffset( x-bro.x(), y-bro.y() );
-
     if ( cpen.style() != NoPen ) {
 	if ( cpen.width() > 1 ) {
 	    QPointArray a( QRect(x,y,w,h), TRUE );
@@ -621,8 +620,12 @@ void QPainter::drawRect_wl( int x, int y, int w, int h )
 	h -= 2;
     }
 
-    if ( cbrush.style() != NoBrush && w > 0 && h > 0 )
+    if ( cbrush.style() != NoBrush && w > 0 && h > 0 ) {
+	// the tiles start at (x, y): their phase there, X11's pattern
+	// origin being the brush origin
+	gfx->setBrushOffset( x-bro.x(), y-bro.y() );
 	gfx->fillRect( x, y, w, h );
+    }
 }
 
 // the dashed focus rectangle with the pen and raster operation that
@@ -895,6 +898,7 @@ void QPainter::drawPolygon_wl( const QPointArray &a, bool winding,
 	}
     }
     // the fill with the brush and the outline with the pen
+    gfx->setBrushOffset( -bro.x(), -bro.y() );	// the spans add their x
     gfx->drawPolygon( pa, winding, index, npoints );
 }
 

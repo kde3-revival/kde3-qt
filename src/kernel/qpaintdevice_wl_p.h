@@ -32,5 +32,8 @@ class QPaintDevice;
 // the first byte of line y of the device's memory (0: none)
 uchar *qt_wl_scanline( const QPaintDevice *pd, int y );
 int qt_wl_bytes_per_line( const QPaintDevice *pd );
+// a QGfx on the device's memory (0: none); the caller deletes it
+class QGfx;
+QGfx *qt_wl_graphics_context( const QPaintDevice *pd );
 
 #endif

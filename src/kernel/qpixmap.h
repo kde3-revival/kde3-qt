@@ -174,6 +174,11 @@ public:
     static int x11SetDefaultScreen( int screen );
     void x11SetScreen( int screen );
 #endif
+#if defined(Q_WS_X11) && defined(QT_WL_BACKEND)
+    // Qt itself: the Wayland back end (non-virtual, no data)
+#include "qpixmap_wl_decl.h"
+public:
+#endif
 
 #ifndef Q_QDOC
     Q_DUMMY_COMPARISON_OPERATOR(QPixmap)
@@ -229,6 +234,17 @@ protected:
 	Optimization optim;
 #if defined(Q_WS_WIN)
 	HBITMAP old_hbm;
+#endif
+#if defined(Q_WS_X11)
+	// the Wayland back end: the pixels in memory (plain data, zeroed by
+	// init(); only Qt allocates QPixmapData)
+	struct {
+	    uchar *bits;			// depth 32: QRgb, 1: LSB first
+	    int bpl;				// bytes per line
+	    QRgb *clut;
+	    int numcols;
+	    bool hasAlpha;			// alpha channel in the pixels
+	} wl;
 #endif
     } *data;
 private:

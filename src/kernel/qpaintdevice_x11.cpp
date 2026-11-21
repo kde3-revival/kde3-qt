@@ -45,6 +45,7 @@
 #include "qbitmap.h"
 #include "qapplication.h"
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 
 /*!
@@ -838,6 +839,7 @@ void bitBlt( QPaintDevice *dst, int dx, int dy,
 	     const QPaintDevice *src, int sx, int sy, int sw, int sh,
 	     Qt::RasterOp rop, bool ignoreMask )
 {
+    QT_WL_DISPATCH( return qt_wl_bitBlt( dst, dx, dy, src, sx, sy, sw, sh, rop, ignoreMask ) );
     if ( !src || !dst ) {
 #if defined(QT_CHECK_NULL)
 	Q_ASSERT( src != 0 );

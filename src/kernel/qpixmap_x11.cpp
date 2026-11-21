@@ -62,6 +62,7 @@
 #include "qwmatrix.h"
 #include "qapplication.h"
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 
 #include <stdlib.h>
 
@@ -289,6 +290,7 @@ extern "C" XftDraw *XftDrawCreateAlpha( Display *, Qt::HANDLE, int );
 
 void QPixmap::init( int w, int h, int d, bool bitmap, Optimization optim )
 {
+    QT_WL_DISPATCH( return init_wl( w, h, d, bitmap, optim ) );
 #if defined(QT_CHECK_STATE)
     if ( qApp->type() == QApplication::Tty ) {
 	qWarning( "QPixmap: Cannot create a QPixmap when no GUI "
@@ -364,6 +366,7 @@ void QPixmap::init( int w, int h, int d, bool bitmap, Optimization optim )
 
 void QPixmap::deref()
 {
+    QT_WL_DISPATCH( return deref_wl() );
     if ( data && data->deref() ) {			// last reference lost
 	delete data->mask;
 	delete data->alphapm;
@@ -399,6 +402,7 @@ QPixmap::QPixmap( int w, int h, const uchar *bits, bool isXbitmap)
     : QPaintDevice( QInternal::Pixmap )
 {						// for bitmaps only
     init( 0, 0, 0, FALSE, defOptim );
+    QT_WL_DISPATCH( initBits_wl( w, h, bits, isXbitmap ); return );
     if ( w <= 0 || h <= 0 )			// create null pixmap
 	return;
 
@@ -534,6 +538,7 @@ void QPixmap::setOptimization( Optimization optimization )
 
 void QPixmap::fill( const QColor &fillColor )
 {
+    QT_WL_DISPATCH( return fill_wl( fillColor ) );
     if ( isNull() )
 	return;
     detach();					// detach other references
@@ -553,6 +558,7 @@ void QPixmap::fill( const QColor &fillColor )
 
 int QPixmap::metric( int m ) const
 {
+    QT_WL_DISPATCH( return metric_wl( m ) );
     int val;
     if ( m == QPaintDeviceMetrics::PdmWidth )
 	val = width();
@@ -618,6 +624,7 @@ int QPixmap::metric( int m ) const
 
 QImage QPixmap::convertToImage() const
 {
+    QT_WL_DISPATCH( return convertToImage_wl() );
     QImage image;
     if ( isNull() )
 	return image; // null image
@@ -951,6 +958,7 @@ QImage QPixmap::convertToImage() const
 
 bool QPixmap::convertFromImage( const QImage &img, int conversion_flags )
 {
+    QT_WL_DISPATCH( return convertFromImage_wl( img, conversion_flags ) );
     if ( img.isNull() ) {
 #if defined(QT_CHECK_NULL)
 	qWarning( "QPixmap::convertFromImage: Cannot convert a null image" );
@@ -1625,6 +1633,7 @@ bool QPixmap::convertFromImage( const QImage &img, int conversion_flags )
 
 QPixmap QPixmap::grabWindow( WId window, int x, int y, int w, int h )
 {
+    QT_WL_DISPATCH( return grabWindow_wl( window, x, y, w, h ) );
     if ( w == 0 || h == 0 )
 	return QPixmap();
 
@@ -1696,6 +1705,7 @@ QPixmap QPixmap::grabWindow( WId window, int x, int y, int w, int h )
 
 QPixmap QPixmap::xForm( const QWMatrix &matrix ) const
 {
+    QT_WL_DISPATCH( return xForm_wl( matrix ) );
     uint   w = 0;
     uint   h = 0;				// size of target pixmap
     uint   ws, hs;				// size of source pixmap
@@ -1997,6 +2007,7 @@ void QPixmap::x11SetScreen( int screen )
 */
 bool QPixmap::hasAlpha() const
 {
+    QT_WL_DISPATCH( return hasAlpha_wl() );
     return data->alphapm || data->mask;
 }
 
@@ -2011,6 +2022,7 @@ bool QPixmap::hasAlpha() const
 */
 bool QPixmap::hasAlphaChannel() const
 {
+    QT_WL_DISPATCH( return hasAlphaChannel_wl() );
     return data->alphapm != 0;
 }
 

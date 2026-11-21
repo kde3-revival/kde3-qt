@@ -20,6 +20,7 @@
 
 #ifndef QT_H
 #include "qglobal.h"
+#include "qnamespace.h"
 #endif
 
 // TRUE when the application talks to a Wayland compositor (the platform
@@ -41,6 +42,11 @@ extern Q_EXPORT bool qt_wayland;
 void qt_choose_platform();
 
 class QRect;
+class QPaintDevice;
+
+// Wayland: bitBlt() of the back end (qpaintdevice_wl.cpp)
+void qt_wl_bitBlt( QPaintDevice *dst, int dx, int dy, const QPaintDevice *src,
+		   int sx, int sy, int sw, int sh, Qt::RasterOp rop, bool ignoreMask );
 // Wayland: the screens of QDesktopWidget (count, geometries, empty work
 // areas), new[]-allocated; replaces the arrays it is given
 void qt_wl_screens( int *count, QRect **rects, QRect **workareas );

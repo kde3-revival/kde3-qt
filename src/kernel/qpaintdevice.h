@@ -258,6 +258,10 @@ protected:
     friend void qt_cleanup();
     friend void qt_init_wl( int *, char ** );	// Wayland: fake X11 statics
     friend void qt_cleanup_wl();
+#if defined(QT_WL_BACKEND)
+    friend void qt_wl_bitBlt( QPaintDevice *, int, int, const QPaintDevice *,
+			      int, int, int, int, Qt::RasterOp, bool );
+#endif
 #endif
 
 private:

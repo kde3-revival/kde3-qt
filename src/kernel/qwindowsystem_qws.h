@@ -39,6 +39,11 @@
 #ifndef QWINDOWSYSTEM_QWS_H
 #define QWINDOWSYSTEM_QWS_H
 
+#ifdef QT_WAYLAND
+// Qt on Wayland: an in-process server that talks to the compositor
+#include "qwindowsystem_wayland_p.h"
+#else
+
 #ifndef QT_H
 #include "qwssocket_qws.h"
 #include "qmap.h"
@@ -573,4 +578,5 @@ private:
     int cid;
 };
 
+#endif // QT_WAYLAND
 #endif // QWINDOWSYSTEM_QWS_H

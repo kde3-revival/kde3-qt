@@ -220,6 +220,12 @@ bool QEventLoop::processEvents( ProcessEventsFlags flags )
     if ( canWait )
 	emit aboutToBlock();
 
+#ifdef QT_WAYLAND
+    // what was painted goes to the compositor before we sleep
+    extern void qt_wl_flush();
+    qt_wl_flush();
+#endif
+
     if ( qt_preselect_handler ) {
 	QVFuncList::Iterator it, end = qt_preselect_handler->end();
 	for ( it = qt_preselect_handler->begin(); it != end; ++it )

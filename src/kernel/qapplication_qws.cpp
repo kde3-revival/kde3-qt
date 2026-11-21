@@ -1590,6 +1590,11 @@ void qt_init( int *argcptr, char **argv, QApplication::Type type )
 	qws_display_id = disp[disp.length()-1].digitValue();
     }
 
+#ifdef QT_WAYLAND
+    // the Wayland "server" is in process: every application is a GuiServer
+    if ( type == QApplication::GuiClient )
+	type = QApplication::GuiServer;
+#endif
     if ( type == QApplication::GuiServer ) {
 	qt_appType = type;
 	qws_single_process = TRUE;

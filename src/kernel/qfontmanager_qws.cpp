@@ -43,6 +43,35 @@
 #include "qfile.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef QT_WAYLAND
+#include <fontconfig/fontconfig.h>
+#include "qmap.h"
+// fontconfig maps a requested family (helvetica, sans serif...) to one
+// that is installed; cached, QRenderedFont::match asks for every lookup
+static QString qt_wl_resolve_family( const QString &family )
+{
+    static QMap<QString,QString> *cache = 0;
+    if ( !cache )
+	cache = new QMap<QString,QString>;
+    QMap<QString,QString>::ConstIterator it = cache->find( family );
+    if ( it != cache->end() )
+	return *it;
+    QString res = family;
+    FcPattern *pat = FcPatternCreate();
+    FcPatternAddString( pat, FC_FAMILY, (const FcChar8*)(const char*)family.utf8() );
+    FcConfigSubstitute( 0, pat, FcMatchPattern );
+    FcDefaultSubstitute( pat );
+    FcResult r;
+    FcPattern *m = FcFontMatch( 0, pat, &r );
+    FcChar8 *fam = 0;
+    if ( m && FcPatternGetString( m, FC_FAMILY, 0, &fam ) == FcResultMatch )
+	res = QString::fromUtf8( (const char*)fam );
+    if ( m ) FcPatternDestroy( m );
+    FcPatternDestroy( pat );
+    cache->insert( family, res );
+    return res;
+}
+#endif
 #include <stdlib.h>
 
 //
@@ -190,7 +219,11 @@ QRenderedFont::~QRenderedFont()
 
 bool QRenderedFont::match(const QFontDef & f)
 {
+#ifdef QT_WAYLAND
+    if(qt_wl_resolve_family(f.family).lower() != diskfont->name )
+#else
     if(f.family.lower() != diskfont->name )
+#endif
         return false;
     if(f.italic !=  italic)
         return false;
@@ -260,6 +293,44 @@ QFontManager::QFontManager()
     factories.append(new QFontFactoryBDF());
 #endif
 
+#ifdef QT_WAYLAND
+    // The fonts come from fontconfig: every scalable font file is a
+    // QDiskFont for the FreeType factory (lowercase family, as QRenderedFont
+    // matches it)
+    {
+	QFontFactory *ft = factories.first();
+	FcPattern *pat = FcPatternCreate();
+	FcPatternAddBool( pat, FC_SCALABLE, FcTrue );
+	FcObjectSet *os = FcObjectSetBuild( FC_FAMILY, FC_FILE, FC_WEIGHT, FC_SLANT,
+					    FC_INDEX, FC_FONTFORMAT, (char*)0 );
+	FcFontSet *fs = FcFontList( 0, pat, os );
+	for ( int i = 0; fs && ft && i < fs->nfont; i++ ) {
+	    FcChar8 *fam = 0, *file = 0, *fmt = 0;
+	    int wt = FC_WEIGHT_REGULAR, sl = FC_SLANT_ROMAN, idx = 0;
+	    if ( FcPatternGetString( fs->fonts[i], FC_FAMILY, 0, &fam ) != FcResultMatch ||
+		 FcPatternGetString( fs->fonts[i], FC_FILE, 0, &file ) != FcResultMatch )
+		continue;
+	    FcPatternGetInteger( fs->fonts[i], FC_WEIGHT, 0, &wt );
+	    FcPatternGetInteger( fs->fonts[i], FC_SLANT, 0, &sl );
+	    FcPatternGetInteger( fs->fonts[i], FC_INDEX, 0, &idx );
+	    if ( FcPatternGetString( fs->fonts[i], FC_FONTFORMAT, 0, &fmt ) == FcResultMatch &&
+		 qstrcmp( (const char*)fmt, "TrueType" ) && qstrcmp( (const char*)fmt, "CFF" ) )
+		continue;
+	    if ( idx != 0 )
+		continue;   // the QWS factory opens face 0 only
+	    int qwt = wt <= FC_WEIGHT_LIGHT ? 25 : wt <= FC_WEIGHT_MEDIUM ? 50 :
+		      wt <= FC_WEIGHT_DEMIBOLD ? 63 : wt <= FC_WEIGHT_BOLD ? 75 : 87;
+	    QString name = QString::fromUtf8( (const char*)fam ).lower();
+	    diskfonts.append( new QDiskFont( ft, name, sl != FC_SLANT_ROMAN, qwt, 0, "su",
+					     QFile::decodeName( (const char*)file ) ) );
+	}
+	if ( fs ) FcFontSetDestroy( fs );
+	FcObjectSetDestroy( os );
+	FcPatternDestroy( pat );
+	policy = new QDefaultCachePolicy();
+	return;
+    }
+#endif
     // Load in font definition file
     QString fn = qws_topdir() + "/lib/fonts/fontdir";
     FILE* fontdef=fopen(fn.local8Bit(),"r");
@@ -347,8 +418,12 @@ int QFontManager::cmpFontDef(const QFontDef & goal, const QFontDef & choice)
     weight, italicity and font size.
 */
 
-QDiskFont * QFontManager::get(const QFontDef & f)
+QDiskFont * QFontManager::get(const QFontDef & f_in)
 {
+    QFontDef f = f_in;
+#ifdef QT_WAYLAND
+    f.family = qt_wl_resolve_family( f.family );
+#endif
     QDiskFont * qdf;
     QDiskFont * bestmatch=diskfonts.first();
     int bestmatchval=0;

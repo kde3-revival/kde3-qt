@@ -43,7 +43,9 @@
 #include "qmemorymanager_qws.h"
 #include "qwsregionmanager_qws.h"
 #include "qwsdisplay_qws.h"
+#ifndef QT_WAYLAND
 #include "qgfxdriverfactory_qws.h"
+#endif
 
 #include <stdlib.h>
 #include <math.h>
@@ -6275,6 +6277,13 @@ QScreen-descendant into QGfxDriverFactory or use the QGfxDriverPlugin
 to make a dynamically loadable driver.
 */
 
+#ifdef QT_WAYLAND
+extern QScreen *qt_wayland_get_screen( int display_id );
+QScreen *qt_get_screen( int display_id, const char * )
+{
+    return qt_wayland_get_screen( display_id );
+}
+#else
 QScreen *qt_get_screen( int display_id, const char *spec )
 {
     QString displaySpec( spec );
@@ -6317,3 +6326,4 @@ QScreen *qt_get_screen( int display_id, const char *spec )
 
     return 0;
 }
+#endif // QT_WAYLAND

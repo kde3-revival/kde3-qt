@@ -41,6 +41,9 @@
 #ifndef QT_NO_QWS_MANAGER
 
 #include "qdrawutil.h"
+#ifdef QT_WAYLAND
+#include "qwindowsystem_wayland_p.h"
+#endif
 #include "qapplication.h"
 #include "qaccel.h"
 #include "qstyle.h"
@@ -228,6 +231,19 @@ void QWSManager::mousePressEvent(QMouseEvent *e)
         default:
             break;
         }
+#ifdef QT_WAYLAND
+        // the compositor moves and resizes the surface (xdg_toplevel.move
+        // and .resize, with the serial of this press)
+        if ( activeRegion >= QWSDecoration::Title &&
+             activeRegion <= QWSDecoration::BottomRight ) {
+            if ( activeRegion == QWSDecoration::Title )
+                qt_wl_begin_move( managed );
+            else if ( !managed->isMaximized() )
+                qt_wl_begin_resize( managed, activeRegion );
+            activeRegion = QWSDecoration::None;
+            return;
+        }
+#endif
         if ( activeRegion != QWSDecoration::None &&
              activeRegion != QWSDecoration::Menu ) {
             active = managed;
@@ -536,7 +552,11 @@ void QWSManager::close()
 
 void QWSManager::minimize()
 {
+#ifdef QT_WAYLAND
+    qt_wl_minimize( managed );
+#else
     QApplication::qwsDecoration().minimize(managed);
+#endif
 }
 
 
@@ -548,6 +568,12 @@ void QWSManager::maximize()
 
 void QWSManager::toggleMaximize()
 {
+#ifdef QT_WAYLAND
+    // the compositor decides the size (xdg_toplevel.configure)
+    qt_wl_toggle_maximize( managed );
+    maximizeBtn->setOn( !qt_wl_is_maximized( managed ) );
+    return;
+#endif
     if ( !managed->isMaximized() ) {
 	managed->showMaximized();
 	maximizeBtn->setOn(TRUE);

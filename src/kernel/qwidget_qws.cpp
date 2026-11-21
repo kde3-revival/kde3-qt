@@ -57,6 +57,9 @@
 #include "qwsdisplay_qws.h"
 #include "qgfx_qws.h"
 #include "qwsmanager_qws.h"
+#ifdef QT_WAYLAND
+#include "qwindowsystem_wayland_p.h"
+#endif
 #include "qwsregionmanager_qws.h"
 #include "qinputcontext_p.h"
 
@@ -1759,6 +1762,25 @@ void QWidget::setName( const char *name )
 QGfx * QWidget::graphicsContext(bool clip_children) const
 {
     QGfx * qgfx_qws;
+#ifdef QT_WAYLAND
+    // paint into the top-level's backing store, not into a screen
+    QPoint origin;
+    qgfx_qws = qt_wl_widget_gfx( topLevelWidget(), &origin );
+    if ( qgfx_qws ) {
+	QRegion r;
+	if ( isVisible() && topLevelWidget()->isVisible() )
+	    r = clip_children ? paintableRegion() : allocatedRegion();
+	r.translate( -origin.x(), -origin.y() );
+	QPoint offset = mapToGlobal( QPoint(0,0) ) - origin;
+	qgfx_qws->setWidgetDeviceRegion( r );
+	qgfx_qws->setOffset( offset.x(), offset.y() );
+#ifndef QT_NO_QWS_MANAGER
+	if ( extra && extra->topextra && extra->topextra->qwsManager )
+	    qgfx_qws->setClipRegion( rect() );
+#endif
+	return qgfx_qws;
+    }
+#endif
     qgfx_qws=qwsDisplay()->screenGfx();
     updateGraphicsContext( qgfx_qws, clip_children );
 

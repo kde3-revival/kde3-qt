@@ -14,7 +14,7 @@ d.key('Escape')            # GNOME Shell's overview at start
 time.sleep(1)
 fails = 0
 for plat in PLATFORMS:
-    env = {'QT3_PLATFORM': plat, 'QT_WAYLAND_DEBUG': '1'}
+    env = {'QT3_PLATFORM': plat, 'QT_WAYLAND_DEBUG': '1', 'LANG': 'ro_RO.UTF-8'}
     if plat == 'wayland':
         env['DISPLAY'] = ''
     app = App([PROG], env, log='app-%s.log' % plat)
@@ -26,6 +26,9 @@ for plat in PLATFORMS:
         started = False
     fails += not check(started, '%s: wltest starts' % plat)
     time.sleep(2)
+    # GNOME Shell shows its overview when the first window maps: leave it
+    d.key('Escape')
+    time.sleep(1)
     d.screenshot(os.path.join(SHOTS, 'rt-%s.png' % plat))
     if started and plat == 'x11':
         # the rootful Xwayland window is centred; its root has the program at 0,0

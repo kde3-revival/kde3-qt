@@ -172,7 +172,8 @@ if 'popups' in SECTIONS:
     d.click(cx, cy)
     time.sleep(0.5)
     shot(d, '07-combo.png')
-    d.click(cx, cy + w.geom['combo'][3] // 2 + 22)
+    # the second item: below the first, for list items of 16 to 20 pixels
+    d.click(cx, cy + w.geom['combo'][3] // 2 + 30)
     ok(got(app, 'COMBO: Platinum') is not None, 'combo box list (popup) selects Platinum')
     lx, ly, lw, lh = w.geom['list']
     d.click(w.ox + lx + 40, w.oy + ly + 30, b=3)

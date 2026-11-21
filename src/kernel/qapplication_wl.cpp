@@ -1803,6 +1803,25 @@ void qt_init_wl( int *, char ** )
 #if defined(QT_THREAD_SUPPORT)
     QThread::initialize();
 #endif
+
+    // the settings of qtconfig/KDE (~/.qt/qtrc: font, palette, style,
+    // effects...) as qt_set_x11_resources() applies them on X11, and the
+    // same default font when there are none
+    QApplication::setEffectEnabled( Qt::UI_General, FALSE );
+    QApplication::setEffectEnabled( Qt::UI_AnimateMenu, FALSE );
+    QApplication::setEffectEnabled( Qt::UI_FadeMenu, FALSE );
+    QApplication::setEffectEnabled( Qt::UI_AnimateCombo, FALSE );
+    QApplication::setEffectEnabled( Qt::UI_AnimateTooltip, FALSE );
+    QApplication::setEffectEnabled( Qt::UI_FadeTooltip, FALSE );
+    QApplication::setEffectEnabled( Qt::UI_AnimateToolBox, FALSE );
+    if ( QApplication::desktopSettingsAware() )
+	QApplication::x11_apply_settings();
+    extern bool qt_app_has_font;			// qapplication.cpp
+    if ( !qt_app_has_font ) {
+	int ptsz = (int)( ( ( QPaintDevice::x11AppDpiY() >= 95 ? 17. : 12. ) *
+			    72. / (float)QPaintDevice::x11AppDpiY() ) + 0.5 );
+	QApplication::setFont( QFont( "Helvetica", ptsz ) );
+    }
 }
 
 void qt_wl_screens( int *count, QRect **rects, QRect **workareas )

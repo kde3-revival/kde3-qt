@@ -868,7 +868,9 @@ bool QApplication::x11_apply_settings()
     QDateTime timestamp, settingsstamp;
     bool update_timestamp = FALSE;
 
-    if (XGetWindowProperty(appDpy, QPaintDevice::x11AppRootWindow( 0 ),
+    // Wayland: no root window to share the time stamp of the settings on
+    if (!qt_wayland &&
+	XGetWindowProperty(appDpy, QPaintDevice::x11AppRootWindow( 0 ),
 			   qt_settings_timestamp, 0, 0,
 			   False, AnyPropertyType, &type, &format, &nitems,
 			   &after, &data) == Success && format == 8) {
@@ -1082,7 +1084,7 @@ bool QApplication::x11_apply_settings()
     }
 #endif
 
-    if (update_timestamp) {
+    if (update_timestamp && !qt_wayland) {
 	QBuffer stamp;
 	QDataStream s(stamp.buffer(), IO_WriteOnly);
 	s << settingsstamp;

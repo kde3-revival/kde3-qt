@@ -48,6 +48,7 @@
 
 #if defined(Q_WS_X11)
 #include "qt_x11_p.h"
+#include "qplatform_p.h"
 extern Atom qt_sizegrip;			// defined in qapplication_x11.cpp
 #elif defined (Q_WS_WIN )
 #include "qobjectlist.h"
@@ -121,7 +122,8 @@ QSizeGrip::QSizeGrip( QWidget * parent, const char* name )
 #endif
     setSizePolicy( QSizePolicy( QSizePolicy::Minimum, QSizePolicy::Fixed ) );
 #if defined(Q_WS_X11)
-    if ( !qt_sizegrip_workspace( this ) ) {
+    // the window manager's _QT_SIZEGRIP property: X11 only
+    if ( !qt_wayland && !qt_sizegrip_workspace( this ) ) {
 	WId id = winId();
 	XChangeProperty(qt_xdisplay(), topLevelWidget()->winId(),
 			qt_sizegrip, XA_WINDOW, 32, PropModeReplace,
@@ -141,7 +143,7 @@ QSizeGrip::QSizeGrip( QWidget * parent, const char* name )
 QSizeGrip::~QSizeGrip()
 {
 #if defined(Q_WS_X11)
-    if ( !QApplication::closingDown() && parentWidget() ) {
+    if ( !qt_wayland && !QApplication::closingDown() && parentWidget() ) {
 	WId id = None;
  	XChangeProperty(qt_xdisplay(), topLevelWidget()->winId(),
  			qt_sizegrip, XA_WINDOW, 32, PropModeReplace,

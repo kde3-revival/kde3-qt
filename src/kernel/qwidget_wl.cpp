@@ -1220,9 +1220,8 @@ void QWidget::setMinimumSize_wl( int minw, int minh )
     extra->minh = minh;
     if ( minw > width() || minh > height() )
 	resize( QMAX(minw,width()), QMAX(minh,height()) );
-    if ( testWFlags(WType_TopLevel) ) {
-	// XXX
-    }
+    if ( testWFlags(WType_TopLevel) )
+	qt_wl_update_size_limits( this );
     updateGeometry();
 }
 
@@ -1252,9 +1251,8 @@ void QWidget::setMaximumSize_wl( int maxw, int maxh )
     extra->maxh = maxh;
     if ( maxw < width() || maxh < height() )
 	resize( QMIN(maxw,width()), QMIN(maxh,height()) );
-    if ( testWFlags(WType_TopLevel) ) {
-	// XXX
-    }
+    if ( testWFlags(WType_TopLevel) )
+	qt_wl_update_size_limits( this );
     updateGeometry();
 }
 

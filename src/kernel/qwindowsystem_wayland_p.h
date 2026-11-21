@@ -67,6 +67,7 @@ void qt_wl_begin_resize( QWidget *tlw, int qwsRegion );
 void qt_wl_minimize( QWidget *tlw );
 void qt_wl_toggle_maximize( QWidget *tlw );
 bool qt_wl_is_maximized( const QWidget *tlw );
+void qt_wl_update_size_limits( QWidget *tlw );	// min/max size changed
 class QWSDecoration;
 QWSDecoration &qt_wl_decoration();             // the frame QWSManager draws (qapplication_wl.cpp)
 

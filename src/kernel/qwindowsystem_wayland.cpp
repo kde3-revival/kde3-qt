@@ -503,6 +503,29 @@ static void request_activation( QWlWindow *win )
     xdg_activation_token_v1_commit( t );
 }
 
+// The limits of the surface: those of the widget plus the frame (X11:
+// WM_NORMAL_HINTS); xdg state, applied with the next commit
+static void set_size_limits( QWlWindow *win, QWidget *w )
+{
+    int fw = win->rect.width() - w->width(), fh = win->rect.height() - w->height();
+    QSize mn = w->minimumSize(), mx = w->maximumSize();
+    xdg_toplevel_set_min_size( win->toplevel, QMAX( mn.width(), 1 ) + fw,
+			       QMAX( mn.height(), 1 ) + fh );
+    xdg_toplevel_set_max_size( win->toplevel,
+	mx.width() < QWIDGETSIZE_MAX ? mx.width() + fw : 0,
+	mx.height() < QWIDGETSIZE_MAX ? mx.height() + fh : 0 );
+}
+
+// QWidget::setMinimumSize/setMaximumSize of a mapped top-level
+void qt_wl_update_size_limits( QWidget *tlw )
+{
+    QWlWindow *win = wl ? find_window( tlw->winId(), FALSE ) : 0;
+    if ( win && win->toplevel ) {
+	set_size_limits( win, tlw );
+	win->dirty = TRUE;	// a commit carries the new state
+    }
+}
+
 static void map_window( QWlWindow *win, QWidget *w )
 {
     win->surface = wl_compositor_create_surface( wl->compositor );
@@ -546,17 +569,8 @@ static void map_window( QWlWindow *win, QWidget *w )
 	    if ( pw && pw->toplevel )
 		xdg_toplevel_set_parent( win->toplevel, pw->toplevel );
 	}
-	if ( w ) {
-	    // limits of the surface = limits of the widget plus the frame
-	    int fw = win->rect.width() - w->width(), fh = win->rect.height() - w->height();
-	    QSize mn = w->minimumSize(), mx = w->maximumSize();
-	    xdg_toplevel_set_min_size( win->toplevel, QMAX( mn.width(), 1 ) + fw,
-				       QMAX( mn.height(), 1 ) + fh );
-	    if ( mx.width() < QWIDGETSIZE_MAX || mx.height() < QWIDGETSIZE_MAX )
-		xdg_toplevel_set_max_size( win->toplevel,
-		    mx.width() < QWIDGETSIZE_MAX ? mx.width() + fw : 0,
-		    mx.height() < QWIDGETSIZE_MAX ? mx.height() + fh : 0 );
-	}
+	if ( w )
+	    set_size_limits( win, w );
 	if ( wl->decomgr ) {
 	    // we draw the frame (QWSManager): ask for client side
 	    win->deco = zxdg_decoration_manager_v1_get_toplevel_decoration( wl->decomgr, win->toplevel );

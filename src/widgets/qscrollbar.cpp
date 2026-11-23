@@ -505,7 +505,9 @@ void QScrollBar::stopAutoRepeat()
 #ifndef QT_NO_WHEELEVENT
 void QScrollBar::wheelEvent( QWheelEvent *e )
 {
-    static float offset = 0;
+    // in 1/120 of a step: a smooth scroll event has a delta below 120,
+    // and the sum must be exact
+    static int offset = 0;
     static QScrollBar* offset_owner = 0;
     if (offset_owner != this){
 	offset_owner = this;
@@ -518,11 +520,12 @@ void QScrollBar::wheelEvent( QWheelEvent *e )
 		     pageStep() );
     if ( ( e->state() & ControlButton ) || ( e->state() & ShiftButton ) )
 	step = pageStep();
-    offset += -e->delta()*step/120;
-    if (QABS(offset)<1)
+    offset += -e->delta()*step;
+    int steps = offset/120;			// towards zero
+    if (steps == 0)
 	return;
-    setValue( value() + int(offset) );
-    offset -= int(offset);
+    offset -= steps*120;
+    setValue( value() + steps );
 }
 #endif
 

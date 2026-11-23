@@ -1489,22 +1489,30 @@ void QComboBox::wheelEvent( QWheelEvent *e )
 	    QApplication::sendEvent( d->listBox(), e );
 	}
     } else {
-	if ( e->delta() > 0 ) {
-	    int c = currentItem();
-	    if ( c > 0 ) {
-		setCurrentItem( c-1 );
-		emit activated( currentItem() );
-		emit activated( currentText() );
-	    }
-	} else {
-	    int c = currentItem();
-	    if ( ++c < count() ) {
+	// one item per 120 (one notch); smooth scrolling sends deltas
+	// below 120, which add up
+	static int offset = 0;
+	static QComboBox* offset_owner = 0;
+	if ( offset_owner != this ) {
+	    offset_owner = this;
+	    offset = 0;
+	}
+	if ( ( offset > 0 && e->delta() < 0 ) || ( offset < 0 && e->delta() > 0 ) )
+	    offset = 0;			// the direction changed
+	offset += e->delta();
+	e->accept();
+	while ( offset >= 120 || offset <= -120 ) {
+	    bool up = offset > 0;
+	    offset += up ? -120 : 120;
+	    int c = currentItem() + ( up ? -1 : 1 );
+	    if ( c >= 0 && c < count() ) {
 		setCurrentItem( c );
 		emit activated( currentItem() );
 		emit activated( currentText() );
+		if ( offset_owner != this )
+		    return;		// a slot made another box scroll
 	    }
 	}
-	e->accept();
     }
 }
 #endif

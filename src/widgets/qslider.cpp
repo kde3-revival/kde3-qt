@@ -514,17 +514,19 @@ void QSlider::wheelEvent( QWheelEvent * e )
     if ( e->orientation() != orientation() && !rect().contains(e->pos()) )
 	return;
 
-    static float offset = 0;
+    // in 1/120 of a step: smooth scrolling sends deltas below 120
+    static int offset = 0;
     static QSlider* offset_owner = 0;
     if (offset_owner != this){
 	offset_owner = this;
 	offset = 0;
     }
-    offset += -e->delta()*QMAX(pageStep(),lineStep())/120;
-    if (QABS(offset)<1)
+    offset += -e->delta()*QMAX(pageStep(),lineStep());
+    int steps = offset/120;			// towards zero
+    if (steps == 0)
 	return;
-    setValue( value() + int(offset) );
-    offset -= int(offset);
+    offset -= steps*120;
+    setValue( value() + steps );
     e->accept();
 }
 #endif

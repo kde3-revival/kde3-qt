@@ -714,20 +714,20 @@ void QSpinBox::resizeEvent( QResizeEvent* )
 void QSpinBox::wheelEvent( QWheelEvent * e )
 {
     e->accept();
-    static float offset = 0;
+    // in 1/120 of a step: smooth scrolling sends deltas below 120
+    static int offset = 0;
     static QSpinBox* offset_owner = 0;
     if (offset_owner != this) {
 	offset_owner = this;
 	offset = 0;
     }
-    offset += -e->delta()/120;
-    if (QABS(offset) < 1)
+    offset += -e->delta();
+    int ioff = offset / 120;			// towards zero
+    if ( ioff == 0 )
 	return;
-    int ioff = int(offset);
-    int i;
-    for (i=0; i<QABS(ioff); i++)
-	offset > 0 ? stepDown() : stepUp();
-    offset -= ioff;
+    offset -= ioff * 120;
+    for ( int i = 0; i < QABS( ioff ); i++ )
+	ioff > 0 ? stepDown() : stepUp();
 }
 #endif
 

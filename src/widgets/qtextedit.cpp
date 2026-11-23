@@ -2177,10 +2177,26 @@ void QTextEdit::contentsWheelEvent( QWheelEvent *e )
 {
     if ( isReadOnly() ) {
 	if ( e->state() & ControlButton ) {
-	    if ( e->delta() > 0 )
-		zoomOut();
-	    else if ( e->delta() < 0 )
-		zoomIn();
+	    // one step per 120 (one notch); smooth scrolling sends
+	    // deltas below 120, which add up
+	    static int offset = 0;
+	    static QTextEdit* offset_owner = 0;
+	    if ( offset_owner != this ) {
+		offset_owner = this;
+		offset = 0;
+	    }
+	    if ( ( offset > 0 && e->delta() < 0 ) || ( offset < 0 && e->delta() > 0 ) )
+		offset = 0;		// the direction changed
+	    offset += e->delta();
+	    while ( offset >= 120 || offset <= -120 ) {
+		if ( offset > 0 ) {
+		    offset -= 120;
+		    zoomOut();
+		} else {
+		    offset += 120;
+		    zoomIn();
+		}
+	    }
 	    return;
 	}
     }

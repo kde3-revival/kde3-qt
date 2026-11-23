@@ -470,7 +470,19 @@ void QDial::mouseMoveEvent( QMouseEvent * e )
 #ifndef QT_NO_WHEELEVENT
 void QDial::wheelEvent( QWheelEvent *e )
 {
-    setValue( value() - e->delta() / 120 );
+    // smooth scrolling sends deltas below 120: add them up
+    static int offset = 0;			// in 1/120 of a step
+    static QDial* offset_owner = 0;
+    if ( offset_owner != this ) {
+	offset_owner = this;
+	offset = 0;
+    }
+    offset += -e->delta();
+    int steps = offset / 120;			// towards zero
+    if ( steps == 0 )
+	return;
+    offset -= steps * 120;
+    setValue( value() + steps );
 }
 #endif
 

@@ -1337,6 +1337,9 @@ static bool processQtEvents( QEventLoop *q, QEventLoopGlib *g,
 
 bool QEventLoop::processEvents( ProcessEventsFlags flags )
 {
+#ifndef QT_NO_XINPUT2
+    QtXI2ExcludeGuard xi2Guard( flags & ExcludeUserInput );
+#endif
     QEventLoopGlib *g = d->glib;
 
 #if defined(QT_THREAD_SUPPORT)

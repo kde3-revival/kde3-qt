@@ -165,6 +165,9 @@ void QEventLoop::cleanup()
 
 bool QEventLoop::processEvents( ProcessEventsFlags flags )
 {
+#ifndef QT_NO_XINPUT2
+    QtXI2ExcludeGuard xi2Guard( flags & ExcludeUserInput );
+#endif
     // process events from the X server
     XEvent event;
     int	   nevents = 0;

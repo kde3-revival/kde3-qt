@@ -46,7 +46,20 @@
 #include "qapplication.h"
 #include "qt_x11_p.h"
 #ifndef QT_NO_XINPUT2
-#include <X11/extensions/XI2.h> // XI_RawMotion
+// smooth scrolling, qapplication_x11.cpp
+extern bool qt_xi2_track_crossing( const XEvent * );
+extern bool qt_xi2_exclude_user_input;
+
+// marks the user input as excluded while a processEvents() runs
+class QtXI2ExcludeGuard
+{
+public:
+    QtXI2ExcludeGuard( bool exclude ) : old( qt_xi2_exclude_user_input )
+	{ qt_xi2_exclude_user_input = exclude; }
+    ~QtXI2ExcludeGuard() { qt_xi2_exclude_user_input = old; }
+private:
+    bool old;
+};
 #endif
 
 // Must be included before KeyPress and KeyRelease are #undef'ed.
@@ -100,21 +113,12 @@ static inline QtX11EventsResult qt_x11_process_events( QEventLoopPrivate * const
 		case KeyRelease:
 		case EnterNotify:
 		case LeaveNotify:
+#ifndef QT_NO_XINPUT2
+		    // smooth scrolling follows the pointer anyway
+		    qt_xi2_track_crossing( &event );
+#endif
 		    continue;
 
-#ifndef QT_NO_XINPUT2
-		case GenericEvent:
-		    {
-			// from qapplication_x11.cpp: the raw events of
-			// smooth scrolling are user input
-			extern int qt_xi2_opcode;
-			if ( qt_xi2_opcode >= 0 &&
-			     event.xcookie.extension == qt_xi2_opcode &&
-			     event.xcookie.evtype == XI_RawMotion )
-			    continue;
-		    }
-		    break;
-#endif
 
 		case ClientMessage:
 		    {

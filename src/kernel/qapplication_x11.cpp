@@ -375,13 +375,13 @@ static bool	    popupGrabOk;
 static bool sm_blockUserInput = FALSE;		// session management
 
 #ifndef QT_NO_XINPUT2
-int qt_xi2_opcode = -1;		// XInputExtension, -1: no smooth scrolling
 static void qt_xi2_init();
 static void qt_xi2_cleanup();
-static void qt_xi2_event( XEvent * );
-static void qt_xi2_crossing( const XEvent *, QWidget * );
+bool qt_xi2_track_crossing( const XEvent * );
 static void qt_xi2_pointer_moved();
+static void qt_xi2_update_mapping();
 static bool qt_xi2_emulated_wheel( Time, int );
+static Display *qt_xi2_dpy = 0;		// Qt's own connection
 #endif
 
 int qt_xfocusout_grab_counter = 0;
@@ -3362,8 +3362,8 @@ int QApplication::x11ProcessEvent( XEvent* event )
     // where the pointer is, for smooth scrolling (before any filter: the
     // crossing events of every mode and window count)
     if ( event->type == EnterNotify || event->type == LeaveNotify )
-	qt_xi2_crossing( event, widget );
-    else if ( event->type == MotionNotify && qt_xi2_opcode >= 0 )
+	qt_xi2_track_crossing( event );
+    else if ( event->type == MotionNotify && qt_xi2_dpy )
 	qt_xi2_pointer_moved();
 #endif
 
@@ -3461,15 +3461,11 @@ int QApplication::x11ProcessEvent( XEvent* event )
     if ( qt_x11EventFilter(event) )		// send through app filter
 	return 1;
 
-#ifndef QT_NO_XINPUT2
-    if ( event->type == GenericEvent && qt_xi2_opcode >= 0 &&
-	 event->xcookie.extension == qt_xi2_opcode ) {
-	qt_xi2_event( event );
-	return 1;
-    }
-#endif
-
     if ( event->type == MappingNotify ) {	// keyboard mapping changed
+#ifndef QT_NO_XINPUT2
+	if ( event->xmapping.request == MappingPointer && qt_xi2_dpy )
+	    qt_xi2_update_mapping();
+#endif
 	XRefreshKeyboardMapping( &event->xmapping );
 	return 0;
     }
@@ -3778,6 +3774,9 @@ int QApplication::x11ProcessEvent( XEvent* event )
 	QWidget* enter = 0;
 	XEvent ev;
 	while ( XCheckMaskEvent( widget->x11Display(), EnterWindowMask | LeaveWindowMask , &ev )
+#ifndef QT_NO_XINPUT2
+		&& qt_xi2_track_crossing( &ev )	// TRUE: smooth scrolling
+#endif
 		&& !qt_x11EventFilter( &ev )) {
             QWidget* event_widget = QWidget::find( ev.xcrossing.window );
             if( event_widget && event_widget->x11Event( &ev ) )
@@ -4299,7 +4298,8 @@ bool QETWidget::translateMouseEvent( const XEvent *event )
 #ifndef QT_NO_XINPUT2
 	    // the server emulates these buttons from a smooth scroll
 	    // movement that was already a wheel event
-	    if ( qt_xi2_emulated_wheel( event->xbutton.time, event->xbutton.button ) )
+	    if ( event->type == ButtonPress &&
+		 qt_xi2_emulated_wheel( event->xbutton.time, event->xbutton.button ) )
 		return TRUE;
 #endif
 
@@ -4315,7 +4315,7 @@ bool QETWidget::translateMouseEvent( const XEvent *event )
 #ifndef QT_NO_XINPUT2
 		// not with smooth scrolling: a later press may be an
 		// emulated one, to drop when its raw event comes
-		while ( qt_xi2_opcode < 0 &&
+		while ( !qt_xi2_dpy &&
 			XCheckTypedWindowEvent(x11Display(),winId(),
 					       ButtonPress,&xevent) ){
 #else
@@ -4532,35 +4532,43 @@ bool QETWidget::translateMouseEvent( const XEvent *event )
   Touchpads and high-resolution wheels move scroll valuators in small
   steps; for the core protocol the server emulates a button 4-7 press for
   every whole increment, so with core events alone everything scrolls in
-  jumps of a notch.
+  jumps of a notch.  Qt turns the movement of the scroll valuators into
+  wheel events in the usual units (120 for one increment, i.e. one notch
+  of a wheel), which can be smaller than 120.
 
-  Qt selects XI_RawMotion on the root window while the pointer is in one
-  of its top-level windows, and turns the movement of the scroll
-  valuators into wheel events in the usual units (120 for one increment,
-  i.e. one notch of a wheel), which can be smaller than 120.
-
-  - No XInput 2 event is selected on Qt's windows: the delivery of core
-    events (to Qt and to other clients) is exactly as without smooth
-    scrolling.  Raw events go to every client that selected them on the
+  - The XInput 2 events come on a second X connection of Qt's own: the
+    application's connection (also used by KWin and other code through
+    qt_xdisplay()) has no XInput 2 selection or version request of Qt's,
+    so their XI2 masks on the root window and their XIQueryVersion()
+    calls are not affected, and nothing is selected on Qt's windows: the
+    core events are delivered exactly as without smooth scrolling.
+  - On that connection Qt selects XI_RawMotion, XI_RawButtonPress and
+    XI_RawButtonRelease on the root window while the pointer is in one of
+    its top-level windows (from the crossing events), and the XKB state
+    (modifiers).  Raw events go to every client that selected them on the
     root window, whatever the grabs, and carry the relative movement of
-    the valuators (no previous value to keep).
+    the valuators.
   - The wheel event goes to the Qt window under the pointer, found with
-    XQueryPointer from the top-level window down (where the server
-    delivers the core button press).  Nothing is done, and the emulated
-    buttons work as before, when that is not a Qt window (another
-    client's window embedded in a Qt window), when a button is held
-    (the press grabbed the pointer), while a popup, a mouse grabber or a
-    drag holds the pointer, during session management, and when a modal
-    widget blocks the target.
-  - The server emulates the core buttons from the same input event, so
-    they have its time stamp: a core button 4-7 with the time and the
-    button (axis and direction) of a smooth movement that was used is
-    dropped.
+    XQueryPointer from the root window down (each window below the first
+    Qt window must be a Qt window: another client's window embedded in Qt
+    gets the buttons itself), once per pointer position.  Nothing is done,
+    and the core buttons work as before, when the pointer moved after the
+    event (the position is not known), a button is held, a popup, a mouse
+    grabber or a drag holds the pointer, user input is excluded or blocked
+    (session management, a modal widget), or the wheel buttons are mapped
+    to other buttons than themselves or each other.
+  - A core button 4-7 is dropped only when it was emulated (its raw event
+    has XIPointerEmulated) from a device and axis whose smooth movement at
+    the same time was used; before deciding, Qt reads all the events that
+    its own connection got up to that point (XSync).
   - The fractions of a delta (in units of 1/120 notch) are kept per
     device and axis, so that a slow scroll adds up.
 
   QT_NO_XI2_SCROLL=1 in the environment turns it off.
  *****************************************************************************/
+
+static int qt_xi2_opcode = -1;			// XInputExtension on it
+bool qt_xi2_exclude_user_input = FALSE;		// set by the event loops
 
 struct QtXI2ScrollAxis
 {
@@ -4579,18 +4587,58 @@ static QtXI2ScrollDevice *qt_xi2_devices = 0;
 static int qt_xi2_ndevices = 0;
 
 static WId qt_xi2_toplevel = 0;			// top-level the pointer is in
-static bool qt_xi2_raw_selected = FALSE;
-static WId qt_xi2_target = 0;			// window under the pointer,
-						// 0: unknown (resolve again)
-static bool qt_xi2_no_target = FALSE;		// known: not a Qt window
+static bool qt_xi2_selected = FALSE;		// raw events selected
+static QSocketNotifier *qt_xi2_notifier = 0;
 
-struct QtXI2Emulated				// a core button to drop
+static WId qt_xi2_target = 0;			// Qt window under the pointer
+static int qt_xi2_target_x, qt_xi2_target_y;	// pointer position (root)
+static bool qt_xi2_target_known = FALSE;	// target valid (0: not Qt's)
+
+static uint qt_xi2_held = 0;			// physical buttons held (bit b)
+static uint qt_xi2_mods = 0;			// XKB effective modifiers
+static int qt_xi2_xkb_event = -1;		// XKB event type, -1: no XKB
+
+static int qt_xi2_map[8];			// core button of buttons 4-7
+
+struct QtXI2Used				// a smooth movement that was used
 {
     Time time;
-    int button;
+    int device;
+    int axis;
 };
-static QtXI2Emulated qt_xi2_emulated[16];
-static int qt_xi2_emulated_next = 0;
+static QtXI2Used qt_xi2_used[32];
+static int qt_xi2_used_next = 0;
+
+struct QtXI2Press				// a raw press of a button 4-7
+{
+    Time time;
+    int device;
+    int button;					// core (mapped) button
+    int axis;
+    bool emulated;
+};
+static QtXI2Press qt_xi2_presses[32];
+static int qt_xi2_presses_next = 0;
+
+static void qt_xi2_read();
+
+namespace {				// not exported
+
+class QtXI2Notifier : public QSocketNotifier
+{
+public:
+    QtXI2Notifier( int fd ) : QSocketNotifier( fd, QSocketNotifier::Read, 0, "qt_xi2" ) {}
+protected:
+    bool event( QEvent *e ) {
+	if ( e->type() == QEvent::SockAct ) {
+	    qt_xi2_read();
+	    return TRUE;
+	}
+	return QSocketNotifier::event( e );
+    }
+};
+
+}
 
 static void qt_xi2_update_devices()
 {
@@ -4599,7 +4647,7 @@ static void qt_xi2_update_devices()
     qt_xi2_ndevices = 0;
 
     int n = 0;
-    XIDeviceInfo *info = XIQueryDevice( appDpy, XIAllDevices, &n );
+    XIDeviceInfo *info = XIQueryDevice( qt_xi2_dpy, XIAllDevices, &n );
     if ( !info )
 	return;
     qt_xi2_devices = new QtXI2ScrollDevice[ n ];
@@ -4648,6 +4696,33 @@ static void qt_xi2_update_devices()
     XIFreeDeviceInfo( info );
 }
 
+/*
+  The core pointer's button mapping (application connection): the core
+  buttons that the server sends for the physical buttons 4-7.
+*/
+static void qt_xi2_update_mapping()
+{
+    unsigned char map[256];
+    int n = XGetPointerMapping( appDpy, map, 256 );
+    for ( int b = 4; b <= 7; ++b )
+	qt_xi2_map[b] = b <= n ? map[b - 1] : b;
+}
+
+/*
+  The direction of an axis' smooth movement in Qt (1 or -1), as the core
+  buttons go; 0 when its buttons are mapped to anything else: the core
+  buttons alone are used then.
+*/
+static int qt_xi2_axis_direction( int axis )
+{
+    int up = axis == 0 ? 4 : 6;
+    if ( qt_xi2_map[up] == up && qt_xi2_map[up + 1] == up + 1 )
+	return 1;
+    if ( qt_xi2_map[up] == up + 1 && qt_xi2_map[up + 1] == up )
+	return -1;
+    return 0;
+}
+
 static void qt_xi2_init()
 {
     qt_xi2_opcode = -1;
@@ -4658,13 +4733,19 @@ static void qt_xi2_init()
     int opcode, event, error;
     if ( !XQueryExtension( appDpy, "XInputExtension", &opcode, &event, &error ) )
 	return;
-    // 2.2 or later: a client that asks for 2.0 or 2.1 cannot ask again
-    // for a later version (KWin asks for 2.3)
-    int major = 2, minor = 2;
-    if ( XIQueryVersion( appDpy, &major, &minor ) != Success ||
-	 ( major == 2 && minor < 1 ) || major < 2 )
+    qt_xi2_dpy = XOpenDisplay( DisplayString( appDpy ) );
+    if ( !qt_xi2_dpy )
 	return;
+    int major = 2, minor = 2;
+    if ( !XQueryExtension( qt_xi2_dpy, "XInputExtension", &opcode, &event, &error ) ||
+	 XIQueryVersion( qt_xi2_dpy, &major, &minor ) != Success ||
+	 ( major == 2 && minor < 1 ) || major < 2 ) {
+	XCloseDisplay( qt_xi2_dpy );
+	qt_xi2_dpy = 0;
+	return;
+    }
     qt_xi2_opcode = opcode;
+    fcntl( ConnectionNumber( qt_xi2_dpy ), F_SETFD, FD_CLOEXEC );
 
     unsigned char bits[ XIMaskLen( XI_LASTEVENT ) ];
     memset( bits, 0, sizeof( bits ) );
@@ -4674,21 +4755,41 @@ static void qt_xi2_init()
     mask.deviceid = XIAllDevices;
     mask.mask_len = sizeof( bits );
     mask.mask = bits;
-    XISelectEvents( appDpy, QPaintDevice::x11AppRootWindow(), &mask, 1 );
+    XISelectEvents( qt_xi2_dpy, DefaultRootWindow( qt_xi2_dpy ), &mask, 1 );
+
+#ifndef QT_NO_XKB
+    int xkbOpcode, xkbEvent, xkbError, xkbMajor = XkbMajorVersion, xkbMinor = XkbMinorVersion;
+    if ( XkbQueryExtension( qt_xi2_dpy, &xkbOpcode, &xkbEvent, &xkbError, &xkbMajor, &xkbMinor ) &&
+	 XkbSelectEventDetails( qt_xi2_dpy, XkbUseCoreKbd, XkbStateNotify,
+				XkbModifierStateMask, XkbModifierStateMask ) ) {
+	XkbStateRec state;
+	if ( XkbGetState( qt_xi2_dpy, XkbUseCoreKbd, &state ) == Success ) {
+	    qt_xi2_mods = state.mods;
+	    qt_xi2_xkb_event = xkbEvent;
+	}
+    }
+#endif
 
     qt_xi2_update_devices();
+    qt_xi2_update_mapping();
+    XFlush( qt_xi2_dpy );
 }
 
 static void qt_xi2_cleanup()
 {
+    delete qt_xi2_notifier;
+    qt_xi2_notifier = 0;
     delete [] qt_xi2_devices;
     qt_xi2_devices = 0;
     qt_xi2_ndevices = 0;
+    if ( qt_xi2_dpy )
+	XCloseDisplay( qt_xi2_dpy );
+    qt_xi2_dpy = 0;
     qt_xi2_opcode = -1;
+    qt_xi2_xkb_event = -1;
     qt_xi2_toplevel = 0;
-    qt_xi2_raw_selected = FALSE;
-    qt_xi2_target = 0;
-    qt_xi2_no_target = FALSE;
+    qt_xi2_selected = FALSE;
+    qt_xi2_target_known = FALSE;
 }
 
 /*
@@ -4696,63 +4797,208 @@ static void qt_xi2_cleanup()
   top-level window, so that a program does not wake up for every
   movement of the pointer elsewhere.
 */
-static void qt_xi2_select_raw( bool on )
+static void qt_xi2_select( bool on )
 {
-    if ( on == qt_xi2_raw_selected )
+    if ( on == qt_xi2_selected || !qt_xi2_dpy )
 	return;
-    qt_xi2_raw_selected = on;
+    if ( on && !qt_xi2_notifier ) {
+	// created late: the application's event loop exists by now
+	qt_xi2_notifier = new QtXI2Notifier( ConnectionNumber( qt_xi2_dpy ) );
+    }
+    qt_xi2_selected = on;
     unsigned char bits[ XIMaskLen( XI_LASTEVENT ) ];
     memset( bits, 0, sizeof( bits ) );
-    if ( on )
+    if ( on ) {
 	XISetMask( bits, XI_RawMotion );
+	XISetMask( bits, XI_RawButtonPress );
+	XISetMask( bits, XI_RawButtonRelease );
+    }
     XIEventMask mask;
     mask.deviceid = XIAllMasterDevices;
     mask.mask_len = sizeof( bits );
     mask.mask = bits;
-    XISelectEvents( appDpy, QPaintDevice::x11AppRootWindow(), &mask, 1 );
-}
-
-static void qt_xi2_pointer_moved()
-{
-    qt_xi2_target = 0;
-    qt_xi2_no_target = FALSE;
-}
-
-/*
-  Called for every EnterNotify and LeaveNotify of a Qt window, whatever
-  its mode (grabs move the pointer to the grab window, as far as the
-  crossing events are concerned).
-*/
-static void qt_xi2_crossing( const XEvent *event, QWidget *widget )
-{
-    if ( qt_xi2_opcode < 0 )
-	return;
-    qt_xi2_pointer_moved();
-    if ( !widget || !widget->isTopLevel() || widget->isDesktop() )
-	return;
-    const XCrossingEvent &c = event->xcrossing;
-    if ( c.detail == NotifyInferior )		// to or from a child: inside
-	return;
-    if ( c.type == EnterNotify ) {
-	qt_xi2_toplevel = c.window;
-	qt_xi2_select_raw( TRUE );
-    } else if ( c.window == qt_xi2_toplevel ) {
-	qt_xi2_toplevel = 0;
-	qt_xi2_select_raw( FALSE );
+    XISelectEvents( qt_xi2_dpy, DefaultRootWindow( qt_xi2_dpy ), &mask, 1 );
+    XFlush( qt_xi2_dpy );
+    qt_xi2_target_known = FALSE;
+    if ( !on ) {
+	qt_xi2_held = 0;
 	for ( int i = 0; i < qt_xi2_ndevices; ++i )
 	    qt_xi2_devices[i].axis[0].rest = qt_xi2_devices[i].axis[1].rest = 0;
     }
 }
 
-static bool qt_xi2_emulated_wheel( Time t, int button )
+static void qt_xi2_pointer_moved()
 {
-    if ( qt_xi2_opcode < 0 || t == CurrentTime )
-	return FALSE;
-    for ( int i = 0; i < 16; ++i ) {
-	if ( qt_xi2_emulated[i].time == t && qt_xi2_emulated[i].button == button )
-	    return TRUE;
+    qt_xi2_target_known = FALSE;
+}
+
+/*
+  Every EnterNotify and LeaveNotify that Qt reads, whatever its mode
+  (grabs move the pointer to the grab window, as far as the crossing
+  events are concerned) and also when it is not dispatched (the crossing
+  compression of LeaveNotify, ExcludeUserInput).  Returns TRUE.
+*/
+bool qt_xi2_track_crossing( const XEvent *event )
+{
+    if ( !qt_xi2_dpy || ( event->type != EnterNotify && event->type != LeaveNotify ) )
+	return TRUE;
+    qt_xi2_pointer_moved();
+    QWidget *widget = QWidget::find( (WId) event->xcrossing.window );
+    if ( !widget || !widget->isTopLevel() || widget->isDesktop() )
+	return TRUE;
+    const XCrossingEvent &c = event->xcrossing;
+    if ( c.detail == NotifyInferior )		// to or from a child: inside
+	return TRUE;
+    if ( c.type == EnterNotify ) {
+	qt_xi2_toplevel = c.window;
+	qt_xi2_select( TRUE );
+    } else if ( c.window == qt_xi2_toplevel ) {
+	qt_xi2_toplevel = 0;
+	qt_xi2_select( FALSE );
     }
-    return FALSE;
+    return TRUE;
+}
+
+/*
+  A window is destroyed: no LeaveNotify comes for it.
+*/
+void qt_xi2_window_destroyed( WId w )
+{
+    if ( w == qt_xi2_target )
+	qt_xi2_target_known = FALSE;
+    if ( w && w == qt_xi2_toplevel ) {
+	qt_xi2_toplevel = 0;
+	qt_xi2_select( FALSE );
+    }
+}
+
+/*
+  The Qt window under the pointer now, where the server sends the core
+  button press; 0 if that is not a Qt window.
+*/
+static QWidget *qt_xi2_resolve()
+{
+    qt_xi2_target_known = TRUE;
+    qt_xi2_target = 0;
+    QWidget *top = QWidget::find( qt_xi2_toplevel );
+    if ( !top )
+	return 0;
+    Window win = QPaintDevice::x11AppRootWindow( top->x11Screen() );
+    QWidget *ours = 0;
+    for ( int depth = 0; depth < 64; ++depth ) {
+	Window root, child;
+	int rx, ry, wx, wy;
+	unsigned int mask;
+	if ( !XQueryPointer( qt_xi2_dpy, win, &root, &child, &rx, &ry, &wx, &wy, &mask ) )
+	    return 0;				// another screen
+	if ( depth == 0 ) {
+	    qt_xi2_target_x = rx;
+	    qt_xi2_target_y = ry;
+	    // buttons held before the raw events were selected
+	    qt_xi2_held = ( mask & ( Button1Mask | Button2Mask | Button3Mask ) ) >> 7;
+	}
+	if ( child == None )
+	    break;
+	QWidget *w = QWidget::find( child );
+	if ( w ) {
+	    ours = w;
+	} else if ( ours ) {
+	    // another client's window in a Qt window gets the buttons
+	    return 0;
+	}
+	win = child;
+    }
+    if ( !ours ) {
+	// not over a Qt window (a crossing event was missed): stop
+	qt_xi2_toplevel = 0;
+	qt_xi2_select( FALSE );
+	return 0;
+    }
+    qt_xi2_target = ours->winId();
+    return ours;
+}
+
+static void qt_xi2_scroll( Time time, int device, const double d[2], bool movedLater )
+{
+    QtXI2ScrollDevice *dev = 0;
+    for ( int i = 0; i < qt_xi2_ndevices; ++i ) {
+	if ( qt_xi2_devices[i].id == device ) {
+	    dev = &qt_xi2_devices[i];
+	    break;
+	}
+    }
+    if ( !dev )
+	return;
+
+    // the cases where the core buttons work as before
+    if ( qt_xi2_exclude_user_input || sm_blockUserInput ||
+	 QApplication::activePopupWidget() || QWidget::mouseGrabber() ||
+	 qt_button_down || qt_xdnd_dragging )
+	return;
+    QWidget *target = 0;
+    if ( qt_xi2_target_known ) {
+	target = QWidget::find( qt_xi2_target );
+    } else if ( !movedLater ) {
+	// only now: the pointer did not move after this event (this also
+	// reads the buttons held)
+	target = qt_xi2_resolve();
+    }
+    if ( !target || qt_xi2_held )
+	return;				// a held button grabbed the pointer
+    if ( app_do_modal ) {
+	XEvent b;
+	memset( &b, 0, sizeof( b ) );
+	b.xbutton.type = ButtonPress;
+	b.xbutton.display = appDpy;
+	b.xbutton.window = target->winId();
+	if ( !qt_try_modal( target, &b ) )
+	    return;
+    }
+
+    int delta[2] = { 0, 0 };
+    for ( int a = 0; a < 2; ++a ) {
+	int direction = qt_xi2_axis_direction( a );
+	if ( d[a] == 0 || direction == 0 )
+	    continue;
+	QtXI2Used &u = qt_xi2_used[ qt_xi2_used_next ];
+	qt_xi2_used_next = ( qt_xi2_used_next + 1 ) % 32;
+	u.time = time;
+	u.device = device;
+	u.axis = a;
+	QtXI2ScrollAxis &axis = dev->axis[a];
+	// down and right are positive on the valuators, negative in Qt
+	double step = -direction * d[a] / axis.increment * 120;
+	if ( ( axis.rest > 0 && step < 0 ) || ( axis.rest < 0 && step > 0 ) )
+	    axis.rest = 0;			// the other direction starts over
+	axis.rest += step;
+	if ( axis.rest > 1e6 || axis.rest < -1e6 )
+	    axis.rest = 0;
+	int q = (int) axis.rest;		// towards zero
+	axis.rest -= q;
+	delta[a] = q;
+    }
+
+    uint mods = qt_xi2_mods;
+    if ( qt_xi2_xkb_event < 0 ) {
+	// no XKB: ask
+	Window root, child;
+	int rx, ry, wx, wy;
+	unsigned int mask;
+	if ( XQueryPointer( qt_xi2_dpy, target->winId(), &root, &child, &rx, &ry, &wx, &wy, &mask ) )
+	    mods = mask;
+    }
+    const int state = translateButtonState( mods & 0xff );
+    const int x_root = qt_xi2_target_x, y_root = qt_xi2_target_y;
+    QGuardedPtr<QWidget> guard = target;
+    if ( delta[0] ) {
+	// Alt turns the wheel horizontal, as for the core buttons
+	((QETWidget *) target)->translateWheelEvent( x_root, y_root, delta[0], state,
+						     ( state & Qt::AltButton ) ? Qt::Horizontal
+									       : Qt::Vertical );
+    }
+    if ( delta[1] && !guard.isNull() )
+	((QETWidget *) (QWidget *) guard)->translateWheelEvent( x_root, y_root, delta[1],
+								state, Qt::Horizontal );
 }
 
 static bool qt_xi2_value( const XIValuatorState &vs, const double *values, int number,
@@ -4769,169 +5015,208 @@ static bool qt_xi2_value( const XIValuatorState &vs, const double *values, int n
     return TRUE;
 }
 
-/*
-  The Qt window under the pointer, where the server sends the core button
-  press, and the pointer's state; 0 if the smooth scroll is not ours.
-*/
-static QWidget *qt_xi2_target_widget( int *x_root, int *y_root, unsigned int *mask )
+namespace {				// not exported
+
+struct QtXI2Item				// a read event, in order
 {
-    if ( qt_xi2_no_target || !qt_xi2_toplevel )
-	return 0;
-    Window root, child;
-    int rx, ry, wx, wy;
-    if ( qt_xi2_target ) {
-	QWidget *w = QWidget::find( qt_xi2_target );
-	if ( w && XQueryPointer( appDpy, qt_xi2_target, &root, &child, &rx, &ry,
-				 &wx, &wy, mask ) &&
-	     child == None && w->rect().contains( wx, wy ) ) {
-	    *x_root = rx;
-	    *y_root = ry;
-	    return w;
-	}
-	qt_xi2_target = 0;
-    }
-
-    // from the top-level window down to the deepest window
-    Window win = qt_xi2_toplevel;
-    QWidget *found = 0;
-    for ( int depth = 0; depth < 64; ++depth ) {
-	QWidget *w = QWidget::find( win );
-	if ( !w ) {
-	    // another client's window (embedded): it gets the buttons
-	    qt_xi2_no_target = TRUE;
-	    return 0;
-	}
-	if ( !XQueryPointer( appDpy, win, &root, &child, &rx, &ry, &wx, &wy, mask ) ||
-	     ( depth == 0 && !w->rect().contains( wx, wy ) ) ) {
-	    qt_xi2_no_target = TRUE;		// another screen, or outside
-	    return 0;
-	}
-	found = w;
-	if ( child == None )
-	    break;
-	win = child;
-    }
-    if ( !found )
-	return 0;
-    qt_xi2_target = found->winId();
-    *x_root = rx;
-    *y_root = ry;
-    return found;
-}
-
-static void qt_xi2_raw_motion( XIRawEvent *ev )
-{
-    double unused;
-    if ( qt_xi2_value( ev->valuators, ev->raw_values, 0, &unused ) ||
-	 qt_xi2_value( ev->valuators, ev->raw_values, 1, &unused ) )
-	qt_xi2_pointer_moved();
-
-    QtXI2ScrollDevice *dev = 0;
-    for ( int i = 0; i < qt_xi2_ndevices; ++i ) {
-	if ( qt_xi2_devices[i].id == ev->sourceid ) {
-	    dev = &qt_xi2_devices[i];
-	    break;
-	}
-    }
-    if ( !dev )
-	return;
+    enum { Scroll, Moved, Press, Release, Mods, Devices } type;
+    Time time;
+    int device;
+    int button;
+    bool emulated;
+    uint mods;
     double d[2];
-    bool scrolled = FALSE;
-    for ( int a = 0; a < 2; ++a ) {
-	d[a] = 0;
-	if ( qt_xi2_value( ev->valuators, ev->raw_values, dev->axis[a].number, &d[a] ) &&
-	     d[a] != 0 )
-	    scrolled = TRUE;
-    }
-    if ( !scrolled )
-	return;
+};
 
-    // the cases where the core buttons work as before
-    if ( sm_blockUserInput || QApplication::activePopupWidget() ||
-	 QWidget::mouseGrabber() || qt_button_down || qt_xdnd_dragging )
-	return;
-    int x_root, y_root;
-    unsigned int mask;
-    QWidget *target = qt_xi2_target_widget( &x_root, &y_root, &mask );
-    if ( !target )
-	return;
-    if ( mask & ( Button1Mask | Button2Mask | Button3Mask | Button4Mask | Button5Mask ) )
-	return;					// the press grabbed the pointer
-    if ( app_do_modal ) {
-	XEvent b;
-	memset( &b, 0, sizeof( b ) );
-	b.xbutton.type = ButtonPress;
-	b.xbutton.display = appDpy;
-	b.xbutton.window = target->winId();
-	if ( !qt_try_modal( target, &b ) )
-	    return;
-    }
-
-    int delta[2] = { 0, 0 };
-    for ( int a = 0; a < 2; ++a ) {
-	if ( d[a] == 0 )
-	    continue;
-	QtXI2ScrollAxis &axis = dev->axis[a];
-	// the server emulates these buttons: down and right are positive
-	// on the valuators (and negative in Qt)
-	QtXI2Emulated &e = qt_xi2_emulated[ qt_xi2_emulated_next ];
-	qt_xi2_emulated_next = ( qt_xi2_emulated_next + 1 ) % 16;
-	e.time = ev->time;
-	e.button = ( a == 0 ? 4 : 6 ) + ( d[a] / axis.increment > 0 ? 1 : 0 );
-	double step = -d[a] / axis.increment * 120;
-	if ( ( axis.rest > 0 && step < 0 ) || ( axis.rest < 0 && step > 0 ) )
-	    axis.rest = 0;			// the other direction starts over
-	axis.rest += step;
-	if ( axis.rest > 1e6 || axis.rest < -1e6 )
-	    axis.rest = 0;
-	int q = (int) axis.rest;		// towards zero
-	axis.rest -= q;
-	delta[a] = q;
-    }
-
-    const int state = translateButtonState( mask );
-    QGuardedPtr<QWidget> guard = target;
-    if ( delta[0] ) {
-	// Alt turns the wheel horizontal, as for the core buttons
-	((QETWidget *) target)->translateWheelEvent( x_root, y_root, delta[0], state,
-						     ( state & Qt::AltButton ) ? Qt::Horizontal
-									       : Qt::Vertical );
-    }
-    if ( delta[1] && !guard.isNull() )
-	((QETWidget *) (QWidget *) guard)->translateWheelEvent( x_root, y_root, delta[1],
-								state, Qt::Horizontal );
 }
 
-static void qt_xi2_event( XEvent *event )
+/*
+  Reads everything that Qt's connection has, then handles it in order:
+  the scroll of an event goes to the window under the pointer only if
+  the pointer did not move after it.
+*/
+static void qt_xi2_read()
 {
-    XGenericEventCookie *cookie = &event->xcookie;
-    if ( !XGetEventData( appDpy, cookie ) )
+    if ( !qt_xi2_dpy )
 	return;
+    static bool reading = FALSE;		// the wheel events can recurse
+    if ( reading )
+	return;
+    reading = TRUE;
+    // again while handling them read more (pointer queries)
+    do {
+	QMemArray<QtXI2Item> items;
+	int n = 0;
+	while ( XPending( qt_xi2_dpy ) ) {
+	    XEvent event;
+	    XNextEvent( qt_xi2_dpy, &event );
+	    QtXI2Item item;
+	    memset( &item, 0, sizeof( item ) );
+#ifndef QT_NO_XKB
+	    if ( qt_xi2_xkb_event >= 0 && event.type == qt_xi2_xkb_event ) {
+		XkbEvent *xkb = (XkbEvent *) &event;
+		if ( xkb->any.xkb_type != XkbStateNotify )
+		    continue;
+		item.type = QtXI2Item::Mods;
+		item.mods = xkb->state.mods;
+	    } else
+#endif
+	    if ( event.type == GenericEvent && event.xcookie.extension == qt_xi2_opcode &&
+		 XGetEventData( qt_xi2_dpy, &event.xcookie ) ) {
+		XGenericEventCookie *cookie = &event.xcookie;
+		bool keep = TRUE;
+		switch ( cookie->evtype ) {
+		case XI_RawMotion: {
+		    XIRawEvent *ev = (XIRawEvent *) cookie->data;
+		    double v;
+		    if ( qt_xi2_value( ev->valuators, ev->raw_values, 0, &v ) ||
+			 qt_xi2_value( ev->valuators, ev->raw_values, 1, &v ) ) {
+			// a scroll in the same event is at the old position
+			item.type = QtXI2Item::Moved;
+			if ( n == (int) items.size() )
+			    items.resize( n * 2 + 16 );
+			items[ n++ ] = item;
+		    }
+		    keep = FALSE;
+		    for ( int i = 0; i < qt_xi2_ndevices; ++i ) {
+			if ( qt_xi2_devices[i].id != ev->sourceid )
+			    continue;
+			for ( int a = 0; a < 2; ++a ) {
+			    if ( qt_xi2_value( ev->valuators, ev->raw_values,
+					       qt_xi2_devices[i].axis[a].number, &item.d[a] ) &&
+				 item.d[a] != 0 )
+				keep = TRUE;
+			}
+		    }
+		    item.type = QtXI2Item::Scroll;
+		    item.time = ev->time;
+		    item.device = ev->sourceid;
+		    break;
+		}
+		case XI_RawButtonPress:
+		case XI_RawButtonRelease: {
+		    XIRawEvent *ev = (XIRawEvent *) cookie->data;
+		    item.type = cookie->evtype == XI_RawButtonPress ? QtXI2Item::Press
+								    : QtXI2Item::Release;
+		    item.time = ev->time;
+		    item.device = ev->sourceid;
+		    item.button = ev->detail;
+		    item.emulated = ( ev->flags & XIPointerEmulated ) != 0;
+		    break;
+		}
+		case XI_HierarchyChanged: {
+		    XIHierarchyEvent *ev = (XIHierarchyEvent *) cookie->data;
+		    item.type = QtXI2Item::Devices;
+		    keep = ( ev->flags & ( XISlaveAdded | XISlaveRemoved | XISlaveAttached |
+					   XISlaveDetached | XIDeviceEnabled | XIDeviceDisabled ) ) != 0;
+		    break;
+		}
+		case XI_DeviceChanged: {
+		    // a master that switches slaves has the classes of the
+		    // slave: nothing to do then (the devices are the slaves)
+		    XIDeviceChangedEvent *ev = (XIDeviceChangedEvent *) cookie->data;
+		    item.type = QtXI2Item::Devices;
+		    keep = ev->reason == XIDeviceChange;
+		    break;
+		}
+		default:
+		    keep = FALSE;
+		    break;
+		}
+		XFreeEventData( qt_xi2_dpy, cookie );
+		if ( !keep )
+		    continue;
+	    } else {
+		continue;
+	    }
+	    if ( n == (int) items.size() )
+		items.resize( n * 2 + 16 );
+	    items[ n++ ] = item;
+	}
 
-    switch ( cookie->evtype ) {
-    case XI_RawMotion:
-	qt_xi2_raw_motion( (XIRawEvent *) cookie->data );
-	break;
-    case XI_HierarchyChanged: {
-	XIHierarchyEvent *ev = (XIHierarchyEvent *) cookie->data;
-	if ( ev->flags & ( XISlaveAdded | XISlaveRemoved | XISlaveAttached |
-			   XISlaveDetached | XIDeviceEnabled | XIDeviceDisabled ) )
-	    qt_xi2_update_devices();
-	break;
-    }
-    case XI_DeviceChanged: {
-	// a master that switches slaves has the classes of the slave:
-	// nothing to do then (the devices are the slaves)
-	XIDeviceChangedEvent *ev = (XIDeviceChangedEvent *) cookie->data;
-	if ( ev->reason == XIDeviceChange )
-	    qt_xi2_update_devices();
-	break;
-    }
-    default:
-	break;
-    }
+	// handled in order; a scroll needs to know whether the pointer moved
+	// after it
+	for ( int i = 0; i < n; ++i ) {
+	    const QtXI2Item &item = items[i];
+	    switch ( item.type ) {
+	    case QtXI2Item::Moved:
+		qt_xi2_pointer_moved();
+		break;
+	    case QtXI2Item::Mods:
+		qt_xi2_mods = item.mods;
+		break;
+	    case QtXI2Item::Devices:
+		qt_xi2_update_devices();
+		break;
+	    case QtXI2Item::Press:
+	    case QtXI2Item::Release:
+		if ( item.button >= 4 && item.button <= 7 ) {
+		    if ( item.type == QtXI2Item::Press ) {
+			QtXI2Press &p = qt_xi2_presses[ qt_xi2_presses_next ];
+			qt_xi2_presses_next = ( qt_xi2_presses_next + 1 ) % 32;
+			p.time = item.time;
+			p.device = item.device;
+			p.button = qt_xi2_map[ item.button ];
+			p.axis = item.button <= 5 ? 0 : 1;
+			p.emulated = item.emulated;
+		    }
+		} else if ( item.button >= 1 && item.button <= 31 ) {
+		    if ( item.type == QtXI2Item::Press )
+			qt_xi2_held |= 1u << item.button;
+		    else
+			qt_xi2_held &= ~( 1u << item.button );
+		}
+		break;
+	    case QtXI2Item::Scroll: {
+		bool movedLater = FALSE;
+		for ( int j = i + 1; j < n && !movedLater; ++j )
+		    movedLater = items[j].type == QtXI2Item::Moved;
+		qt_xi2_scroll( item.time, item.device, item.d, movedLater );
+		break;
+	    }
+	    }
+	}
+    } while ( qt_xi2_dpy && XEventsQueued( qt_xi2_dpy, QueuedAlready ) > 0 );
+    reading = FALSE;
+}
 
-    XFreeEventData( appDpy, cookie );
+/*
+  A core button 4-7: TRUE if the server emulated it from a smooth movement
+  that was already a wheel event.
+*/
+static bool qt_xi2_emulated_wheel( Time t, int button )
+{
+    if ( !qt_xi2_dpy || !qt_xi2_selected )
+	return FALSE;
+    // everything up to this press: the raw events come first
+    XSync( qt_xi2_dpy, False );
+    qt_xi2_read();
+    for ( int i = 0; i < 32; ++i ) {
+	const QtXI2Press &p = qt_xi2_presses[i];
+	if ( p.time != t || p.button != button )
+	    continue;
+	if ( !p.emulated )
+	    return FALSE;			// a real wheel click
+	for ( int j = 0; j < 32; ++j ) {
+	    const QtXI2Used &u = qt_xi2_used[j];
+	    if ( u.time == t && u.device == p.device && u.axis == p.axis )
+		return TRUE;
+	}
+	return FALSE;
+    }
+    // no raw press (a server that has none for emulated buttons): the
+    // axis of the core button
+    int axis = -1;
+    for ( int b = 4; b <= 7; ++b ) {
+	if ( qt_xi2_map[b] == button )
+	    axis = b <= 5 ? 0 : 1;
+    }
+    for ( int j = 0; j < 32 && axis >= 0; ++j ) {
+	const QtXI2Used &u = qt_xi2_used[j];
+	if ( u.time == t && u.axis == axis )
+	    return TRUE;
+    }
+    return FALSE;
 }
 #endif // QT_NO_XINPUT2
 

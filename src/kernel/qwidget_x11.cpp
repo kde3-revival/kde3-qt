@@ -717,6 +717,10 @@ void QWidget::create( WId window, bool initializeWindow, bool destroyOldWindow)
 void QWidget::destroy( bool destroyWindow, bool destroySubWindows )
 {
     QT_WL_DISPATCH( return destroy_wl( destroyWindow, destroySubWindows ) );
+#ifndef QT_NO_XINPUT2
+    extern void qt_xi2_window_destroyed( WId ); // qapplication_x11.cpp
+    qt_xi2_window_destroyed( winId() );		// smooth scrolling
+#endif
     deactivateWidgetCleanup();
     if ( testWState(WState_Created) ) {
 	clearWState( WState_Created );

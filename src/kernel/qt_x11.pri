@@ -3,6 +3,7 @@ unix {
 	!xshape:DEFINES += QT_NO_SHAPE
 	!xcursor:DEFINES += QT_NO_XCURSOR
 	!xrandr:DEFINES += QT_NO_XRANDR
+	!xinput2:DEFINES += QT_NO_XINPUT2
 	!xrender:DEFINES += QT_NO_XRENDER
 	!xftfreetype:DEFINES += QT_NO_XFTFREETYPE
 	!xkb:DEFINES += QT_NO_XKB

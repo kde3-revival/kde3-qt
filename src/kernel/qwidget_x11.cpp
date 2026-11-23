@@ -81,6 +81,9 @@ extern bool qt_nograb();
 
 // defined in qapplication_x11.cpp
 extern void qt_deferred_map_add( QWidget* );
+#ifndef QT_NO_XINPUT2
+extern void qt_xi2_select_window( WId );
+#endif
 extern void qt_deferred_map_take( QWidget* );
 extern bool qt_deferred_map_contains(QWidget *);
 
@@ -689,6 +692,10 @@ void QWidget::create( WId window, bool initializeWindow, bool destroyOldWindow)
 
     setWState( WState_MouseTracking );
     setMouseTracking( FALSE );			// also sets event mask
+#ifndef QT_NO_XINPUT2
+    if ( topLevel && !desktop && initializeWindow )
+	qt_xi2_select_window( id );		// smooth scrolling
+#endif
     if ( desktop ) {
 	setWState( WState_Visible );
     } else if ( topLevel ) {			// set X cursor

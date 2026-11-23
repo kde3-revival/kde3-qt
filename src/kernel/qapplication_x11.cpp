@@ -106,6 +106,11 @@
 
 #include "qt_x11_p.h"
 
+#ifndef QT_NO_XINPUT2
+#include <X11/extensions/XInput2.h>
+#include <math.h>
+#endif
+
 #if !defined(QT_NO_XFTFREETYPE)
 // XFree86 4.0.3 implementation is missing XftInitFtLibrary forward
 extern "C" Bool XftInitFtLibrary(void);
@@ -369,6 +374,15 @@ static bool	    popupCloseDownMode = FALSE;
 static bool	    popupGrabOk;
 
 static bool sm_blockUserInput = FALSE;		// session management
+
+#ifndef QT_NO_XINPUT2
+static int qt_xi2_opcode = -1;		// XInputExtension, -1: no smooth scrolling
+static void qt_xi2_init();
+static void qt_xi2_cleanup();
+static void qt_xi2_event( XEvent * );
+static void qt_xi2_reset_scroll();
+static bool qt_xi2_emulated_wheel( Time );
+#endif
 
 int qt_xfocusout_grab_counter = 0;
 
@@ -2016,6 +2030,10 @@ void qt_init_internal( int *argcptr, char **argv,
 	}
 #endif // QT_NO_XRANDR
 
+#ifndef QT_NO_XINPUT2
+	qt_xi2_init();
+#endif
+
 #ifndef QT_NO_XRENDER
 	// See if XRender is supported on the connected display
 	int xrender_eventbase, xrender_errorbase;
@@ -2457,6 +2475,10 @@ void qt_cleanup()
 {
     QT_WL_DISPATCH( qt_cleanup_wl(); return );
     appliedstamp = 0;
+
+#ifndef QT_NO_XINPUT2
+    qt_xi2_cleanup();
+#endif
 
     if ( app_save_rootinfo )			// root window must keep state
 	qt_save_rootinfo();
@@ -3430,6 +3452,14 @@ int QApplication::x11ProcessEvent( XEvent* event )
     if ( qt_x11EventFilter(event) )		// send through app filter
 	return 1;
 
+#ifndef QT_NO_XINPUT2
+    if ( event->type == GenericEvent && qt_xi2_opcode >= 0 &&
+	 event->xcookie.extension == qt_xi2_opcode ) {
+	qt_xi2_event( event );
+	return 1;
+    }
+#endif
+
     if ( event->type == MappingNotify ) {	// keyboard mapping changed
 	XRefreshKeyboardMapping( &event->xmapping );
 	return 0;
@@ -3705,6 +3735,12 @@ int QApplication::x11ProcessEvent( XEvent* event )
 	break;
 
     case EnterNotify: {			// enter window
+#ifndef QT_NO_XINPUT2
+	// the scroll events in other windows were not ours: the next
+	// smooth scroll event starts over
+	if ( widget->isTopLevel() && event->xcrossing.detail != NotifyInferior )
+	    qt_xi2_reset_scroll();
+#endif
 	if ( QWidget::mouseGrabber()  && widget != QWidget::mouseGrabber() )
 	    break;
 	if ( inPopupMode() && widget->topLevelWidget() != activePopupWidget() )
@@ -4257,6 +4293,13 @@ bool QETWidget::translateMouseEvent( const XEvent *event )
 	    if ( qApp->inPopupMode() && popupGrabOk )
 		XAllowEvents( x11Display(), SyncPointer, CurrentTime );
 
+#ifndef QT_NO_XINPUT2
+	    // the server emulates these buttons from a smooth scroll
+	    // event that was already a wheel event
+	    if ( qt_xi2_emulated_wheel( event->xbutton.time ) )
+		return TRUE;
+#endif
+
 	    // We are only interested in ButtonPress.
 	    if (event->type == ButtonPress ){
 
@@ -4469,6 +4512,369 @@ bool QETWidget::translateMouseEvent( const XEvent *event )
     }
     return TRUE;
 }
+
+
+#ifndef QT_NO_XINPUT2
+/*****************************************************************************
+  Smooth scrolling (XInput 2.1)
+
+  Touchpads and high-resolution wheels move scroll valuators in small
+  steps; the server turns every whole increment of a valuator into an
+  emulated button 4-7 press for the core protocol.  To see the small
+  steps, Qt selects XI_Motion on its top-level windows and turns the
+  movement of the scroll valuators into wheel events whose delta is in
+  the usual units (120 for one increment, i.e. one notch of a wheel),
+  so it can be smaller than 120.
+
+  - Only the top-level windows select XI2 events.  A motion that moves
+    nothing but scroll valuators has no core form, so the server takes
+    it past the child windows that select core motion events up to the
+    top-level window.  A pointer motion that reaches the top-level
+    window as an XI2 event is not delivered to it as a core event any
+    more: it is turned back into a core MotionNotify when the top-level
+    widget would have received one.
+  - The wheel event goes to the widget under the pointer, as the core
+    button press would have; grabs work as for the core events (a core
+    grab that is not ours, or not owner_events, gets no XI2 event and
+    the emulated buttons work as before).
+  - The server emulates the core buttons from the same input event, so
+    they have the same time stamp: a core button 4-7 with the time of a
+    smooth event that was used is dropped.
+  - The scroll valuators of the events are absolute values per device
+    (slave): the delta is the difference to the previous event of the
+    same device.  It starts over when the device classes change and
+    when the pointer enters a top-level window, since the events in
+    other windows went to other clients.
+  - The fractions of a delta (in units of 1/120 notch) are kept per
+    device and axis, so that a slow scroll adds up.
+
+  QT_NO_XI2_SCROLL=1 in the environment turns it off.
+ *****************************************************************************/
+
+struct QtXI2ScrollAxis
+{
+    int number;					// valuator, -1 if none
+    double increment;				// valuator units of one notch
+    double last;				// value of the previous event
+    bool lastValid;
+    double rest;				// fraction of a delta not sent
+};
+
+struct QtXI2ScrollDevice
+{
+    int id;
+    QtXI2ScrollAxis axis[2];			// vertical, horizontal
+};
+
+static QtXI2ScrollDevice *qt_xi2_devices = 0;
+static int qt_xi2_ndevices = 0;
+static Time qt_xi2_smooth_times[8];		// smooth events that were used
+static int qt_xi2_smooth_next = 0;
+
+static void qt_xi2_update_devices()
+{
+    delete [] qt_xi2_devices;
+    qt_xi2_devices = 0;
+    qt_xi2_ndevices = 0;
+
+    int n = 0;
+    XIDeviceInfo *info = XIQueryDevice( appDpy, XIAllDevices, &n );
+    if ( !info )
+	return;
+    qt_xi2_devices = new QtXI2ScrollDevice[ n ];
+    for ( int i = 0; i < n; ++i ) {
+	// the events come from the master pointer, with the slave
+	// device that moved as the source
+	if ( info[i].use != XISlavePointer )
+	    continue;
+	QtXI2ScrollDevice dev;
+	dev.id = info[i].deviceid;
+	bool scrolls = FALSE;
+	for ( int a = 0; a < 2; ++a ) {
+	    dev.axis[a].number = -1;
+	    dev.axis[a].increment = 0;
+	    dev.axis[a].last = 0;
+	    dev.axis[a].lastValid = FALSE;
+	    dev.axis[a].rest = 0;
+	}
+	for ( int c = 0; c < info[i].num_classes; ++c ) {
+	    if ( info[i].classes[c]->type != XIScrollClass )
+		continue;
+	    XIScrollClassInfo *sc = (XIScrollClassInfo *) info[i].classes[c];
+	    int a;
+	    if ( sc->scroll_type == XIScrollTypeVertical )
+		a = 0;
+	    else if ( sc->scroll_type == XIScrollTypeHorizontal )
+		a = 1;
+	    else
+		continue;
+	    if ( sc->increment == 0 )
+		continue;
+	    dev.axis[a].number = sc->number;
+	    dev.axis[a].increment = sc->increment;
+	    scrolls = TRUE;
+	}
+	if ( scrolls )
+	    qt_xi2_devices[ qt_xi2_ndevices++ ] = dev;
+    }
+    XIFreeDeviceInfo( info );
+}
+
+static void qt_xi2_init()
+{
+    qt_xi2_opcode = -1;
+    const char *off = getenv( "QT_NO_XI2_SCROLL" );
+    if ( off && *off && qstrcmp( off, "0" ) != 0 )
+	return;
+
+    int opcode, event, error;
+    if ( !XQueryExtension( appDpy, "XInputExtension", &opcode, &event, &error ) )
+	return;
+    // 2.2 or later: a client that asks for 2.0 or 2.1 cannot ask again
+    // for a later version (KWin asks for 2.3)
+    int major = 2, minor = 2;
+    if ( XIQueryVersion( appDpy, &major, &minor ) != Success ||
+	 ( major == 2 && minor < 1 ) || major < 2 )
+	return;
+    qt_xi2_opcode = opcode;
+
+    unsigned char bits[ XIMaskLen( XI_LASTEVENT ) ];
+    memset( bits, 0, sizeof( bits ) );
+    XISetMask( bits, XI_HierarchyChanged );
+    XISetMask( bits, XI_DeviceChanged );
+    XIEventMask mask;
+    mask.deviceid = XIAllDevices;
+    mask.mask_len = sizeof( bits );
+    mask.mask = bits;
+    XISelectEvents( appDpy, QPaintDevice::x11AppRootWindow(), &mask, 1 );
+
+    qt_xi2_update_devices();
+}
+
+static void qt_xi2_cleanup()
+{
+    delete [] qt_xi2_devices;
+    qt_xi2_devices = 0;
+    qt_xi2_ndevices = 0;
+    qt_xi2_opcode = -1;
+}
+
+/*
+  Selects the smooth scroll events on the top-level window \a w; called
+  when a top-level widget creates its window.
+*/
+void qt_xi2_select_window( WId w )
+{
+    if ( qt_xi2_opcode < 0 )
+	return;
+    unsigned char bits[ XIMaskLen( XI_LASTEVENT ) ];
+    memset( bits, 0, sizeof( bits ) );
+    XISetMask( bits, XI_Motion );
+    XIEventMask mask;
+    mask.deviceid = XIAllMasterDevices;
+    mask.mask_len = sizeof( bits );
+    mask.mask = bits;
+    XISelectEvents( appDpy, w, &mask, 1 );
+}
+
+static void qt_xi2_reset_scroll()
+{
+    for ( int i = 0; i < qt_xi2_ndevices; ++i ) {
+	for ( int a = 0; a < 2; ++a ) {
+	    qt_xi2_devices[i].axis[a].lastValid = FALSE;
+	    qt_xi2_devices[i].axis[a].rest = 0;
+	}
+    }
+}
+
+static bool qt_xi2_emulated_wheel( Time t )
+{
+    if ( qt_xi2_opcode < 0 )
+	return FALSE;
+    for ( int i = 0; i < 8; ++i ) {
+	if ( qt_xi2_smooth_times[i] == t && t != CurrentTime )
+	    return TRUE;
+    }
+    return FALSE;
+}
+
+static bool qt_xi2_valuator( const XIValuatorState &vs, int number, double *value )
+{
+    if ( number < 0 || number >= vs.mask_len * 8 || !XIMaskIsSet( vs.mask, number ) )
+	return FALSE;
+    int index = 0;				// the values of the set bits only
+    for ( int i = 0; i < number; ++i ) {
+	if ( XIMaskIsSet( vs.mask, i ) )
+	    ++index;
+    }
+    *value = vs.values[ index ];
+    return TRUE;
+}
+
+static void qt_xi2_motion( XIDeviceEvent *xev )
+{
+    QETWidget *widget = (QETWidget *) QWidget::find( (WId) xev->event );
+    if ( !widget || xev->root != RootWindow( appDpy, widget->x11Screen() ) )
+	return;
+
+    // the core state of the event
+    int coreState = xev->mods.effective & 0xff;
+    for ( int b = 1; b <= 5; ++b ) {
+	if ( b < xev->buttons.mask_len * 8 && XIMaskIsSet( xev->buttons.mask, b ) )
+	    coreState |= Button1Mask << ( b - 1 );
+    }
+    coreState |= ( xev->group.effective & 3 ) << 13;
+
+    const int x = (int) floor( xev->event_x );
+    const int y = (int) floor( xev->event_y );
+    const int x_root = (int) floor( xev->root_x );
+    const int y_root = (int) floor( xev->root_y );
+
+    // a pointer motion reached the top-level window as an XI2 event
+    // instead of a core one: send it on as the core event
+    double unused;
+    if ( qt_xi2_valuator( xev->valuators, 0, &unused ) ||
+	 qt_xi2_valuator( xev->valuators, 1, &unused ) ) {
+	if ( widget->testWState( Qt::WState_MouseTracking ) ||
+	     QApplication::hasGlobalMouseTracking() ||
+	     ( coreState & ( Button1Mask | Button2Mask | Button3Mask |
+			     Button4Mask | Button5Mask ) ) ) {
+	    XEvent m;
+	    memset( &m, 0, sizeof( m ) );
+	    m.xmotion.type = MotionNotify;
+	    m.xmotion.serial = xev->serial;
+	    m.xmotion.send_event = xev->send_event;
+	    m.xmotion.display = appDpy;
+	    m.xmotion.window = xev->event;
+	    m.xmotion.root = xev->root;
+	    m.xmotion.subwindow = xev->child;
+	    m.xmotion.time = xev->time;
+	    m.xmotion.x = x;
+	    m.xmotion.y = y;
+	    m.xmotion.x_root = x_root;
+	    m.xmotion.y_root = y_root;
+	    m.xmotion.state = coreState;
+	    m.xmotion.is_hint = NotifyNormal;
+	    m.xmotion.same_screen = True;
+	    qApp->x11ProcessEvent( &m );
+	    // the widget may be gone
+	    widget = (QETWidget *) QWidget::find( (WId) xev->event );
+	    if ( !widget )
+		return;
+	}
+    }
+
+    QtXI2ScrollDevice *dev = 0;
+    for ( int i = 0; i < qt_xi2_ndevices; ++i ) {
+	if ( qt_xi2_devices[i].id == xev->sourceid ) {
+	    dev = &qt_xi2_devices[i];
+	    break;
+	}
+    }
+    if ( !dev )
+	return;
+
+    int delta[2] = { 0, 0 };
+    bool used = FALSE;
+    for ( int a = 0; a < 2; ++a ) {
+	QtXI2ScrollAxis &axis = dev->axis[a];
+	double value;
+	if ( !qt_xi2_valuator( xev->valuators, axis.number, &value ) )
+	    continue;
+	if ( !axis.lastValid ) {
+	    // the first event after a reset only gives the start value
+	    // (its emulated button, if any, works as before)
+	    axis.last = value;
+	    axis.lastValid = TRUE;
+	    axis.rest = 0;
+	    continue;
+	}
+	double d = value - axis.last;
+	axis.last = value;
+	if ( QABS( d ) > 20 * QABS( axis.increment ) ) {
+	    // events were missed: start over
+	    axis.rest = 0;
+	    continue;
+	}
+	used = TRUE;
+	// down and right are positive on the valuators, negative in Qt
+	axis.rest -= d / axis.increment * 120;
+	int q = (int) axis.rest;		// towards zero
+	axis.rest -= q;
+	delta[a] = q;
+    }
+    if ( !used )
+	return;
+    qt_xi2_smooth_times[ qt_xi2_smooth_next ] = xev->time;
+    qt_xi2_smooth_next = ( qt_xi2_smooth_next + 1 ) % 8;
+
+    if ( sm_blockUserInput ) // block user interaction during session management
+	return;
+    if ( !delta[0] && !delta[1] )
+	return;
+
+    // the widget under the pointer, which gets the core button press
+    QWidget *target = widget->childAt( x, y, TRUE );
+    if ( !target )
+	target = widget;
+    if ( app_do_modal ) {
+	XEvent b;
+	memset( &b, 0, sizeof( b ) );
+	b.xbutton.type = ButtonPress;
+	b.xbutton.display = appDpy;
+	b.xbutton.window = target->winId();
+	if ( !qt_try_modal( target, &b ) )
+	    return;
+    }
+
+    const int state = translateButtonState( coreState );
+    QGuardedPtr<QWidget> guard = target;
+    if ( delta[0] ) {
+	// Alt turns the wheel horizontal, as for the core buttons
+	((QETWidget *) target)->translateWheelEvent( x_root, y_root, delta[0], state,
+						     ( state & Qt::AltButton ) ? Qt::Horizontal
+									       : Qt::Vertical );
+    }
+    if ( delta[1] && !guard.isNull() )
+	((QETWidget *) (QWidget *) guard)->translateWheelEvent( x_root, y_root, delta[1],
+								state, Qt::Horizontal );
+}
+
+static void qt_xi2_event( XEvent *event )
+{
+    XGenericEventCookie *cookie = &event->xcookie;
+    if ( !XGetEventData( appDpy, cookie ) )
+	return;
+
+    switch ( cookie->evtype ) {
+    case XI_Motion:
+	qt_xi2_motion( (XIDeviceEvent *) cookie->data );
+	// a popup grabs the pointer synchronously
+	if ( QApplication::activePopupWidget() && popupGrabOk )
+	    XAllowEvents( appDpy, SyncPointer, CurrentTime );
+	break;
+    case XI_HierarchyChanged: {
+	XIHierarchyEvent *ev = (XIHierarchyEvent *) cookie->data;
+	if ( ev->flags & ( XISlaveAdded | XISlaveRemoved | XISlaveAttached |
+			   XISlaveDetached | XIDeviceEnabled | XIDeviceDisabled ) )
+	    qt_xi2_update_devices();
+	break;
+    }
+    case XI_DeviceChanged: {
+	// a master that switches slaves has the classes of the slave,
+	// whose valuators keep their values: nothing to do then
+	XIDeviceChangedEvent *ev = (XIDeviceChangedEvent *) cookie->data;
+	if ( ev->reason == XIDeviceChange )
+	    qt_xi2_update_devices();
+	break;
+    }
+    default:
+	break;
+    }
+
+    XFreeEventData( appDpy, cookie );
+}
+#endif // QT_NO_XINPUT2
 
 
 //

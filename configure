@@ -198,6 +198,7 @@ CFG_MNG=auto
 CFG_LIBMNG=system
 CFG_XCURSOR=auto
 CFG_XRANDR=auto
+CFG_XINPUT2=auto
 CFG_XRENDER=auto
 CFG_FREETYPE=auto
 CFG_SQL_AVAILABLE=
@@ -299,7 +300,7 @@ while [ "$#" -gt 0 ]; do
 	VAL=no
 	;;
     #Qt style yes options
-    -incremental|-profile|-shared|-static|-sm|-thread|-xinerama|-xshape|-tablet|-pch|-stl|-ipv6|-big-codecs|-xcursor|-xrandr|-xrender|-xft|-xkb|-nis|-cups|-largefile|-h|-help|-v|-verbose|-debug|-release|-fast|-version-script|-dlopen-opengl|-glib-eventloop|-harfbuzz)
+    -incremental|-profile|-shared|-static|-sm|-thread|-xinerama|-xshape|-tablet|-pch|-stl|-ipv6|-big-codecs|-xcursor|-xrandr|-xinput2|-xrender|-xft|-xkb|-nis|-cups|-largefile|-h|-help|-v|-verbose|-debug|-release|-fast|-version-script|-dlopen-opengl|-glib-eventloop|-harfbuzz)
 	VAR=`echo $1 | sed "s,^-\(.*\),\1,"`
 	VAL=yes
 	;;
@@ -665,6 +666,13 @@ while [ "$#" -gt 0 ]; do
     xrandr)
 	if [ "$VAL" = "yes" ] || [ "$VAL" = "no" ]; then
 	    CFG_XRANDR="$VAL"
+	else
+	    UNKNOWN_OPT=yes
+	fi
+	;;
+    xinput2)
+	if [ "$VAL" = "yes" ] || [ "$VAL" = "no" ]; then
+	    CFG_XINPUT2="$VAL"
 	else
 	    UNKNOWN_OPT=yes
 	fi
@@ -1383,6 +1391,22 @@ if [ "$PLATFORM_X11" = "yes" ]; then
 	    CFG_XRANDR=yes
 	fi
     fi
+    # auto-detect XInput 2.1 support (smooth scrolling)
+    if [ "$CFG_XINPUT2" != "no" ]; then
+	if $x11tests/xinput2.test $XQMAKESPEC $OPT_VERBOSE $TEST_L_FLAGS $I_FLAGS; then
+	    if [ "$CFG_XINPUT2" = "yes" ] && [ "$CFG_CONFIGURE_EXIT_ON_ERROR" = "yes" ]; then
+		echo "XInput 2 support cannot be enabled due to functionality tests!"
+		echo " Turn on verbose messaging (-v) to $0 to see the final report."
+		echo " If you believe this message is in error you may use the continue"
+		echo " switch (-continue) to $0 to continue."
+		exit 101
+	    else
+		CFG_XINPUT2=no
+	    fi
+	else
+	    CFG_XINPUT2=yes
+	fi
+    fi
     # auto-detect XRender support
     if [ "$CFG_XRENDER" != "no" ]; then
 	if $x11tests/xrender.test $XQMAKESPEC $OPT_VERBOSE $TEST_L_FLAGS $I_FLAGS; then
@@ -1870,6 +1894,13 @@ if [ "$PLATFORM_X11" = "yes" ]; then
         XZY="*"
         XZN=" "
     fi
+    if [ "$CFG_XINPUT2" = "no" ]; then
+        X2Y=" "
+        X2N="*"
+    else
+        X2Y="*"
+        X2N=" "
+    fi
     if [ "$CFG_XRENDER" = "no" ]; then
 	XRY=" "
 	XRN="*"
@@ -1931,6 +1962,11 @@ Qt/X11 only:
  $XZN  -no-xrandr ......... Do not compile XRandR (resize and rotate) support.
  $XZY  -xrandr ............ Compile XRandR support.
                          Requires X11/extensions/Xrandr.h and libXrandr.
+
+ $X2N  -no-xinput2 ........ Do not compile XInput 2 (smooth scrolling) support.
+ $X2Y  -xinput2 ........... Compile XInput 2 support.
+                         Requires X11/extensions/XInput2.h (XInput 2.1)
+                         and libXi.
 
  $XRN  -no-xrender ........ Do not compile XRender support.
  $XRY  -xrender ........... Compile XRender support.
@@ -2500,6 +2536,10 @@ if [ "$PLATFORM_X11" = "yes" ]; then
         QMAKE_CONFIG="$QMAKE_CONFIG xrandr"
         QMAKE_VARS="$QMAKE_VARS \"QMAKE_LIBS_X11 = -lXrandr \$\$QMAKE_LIBS_X11\""
     fi
+    if [ "$CFG_XINPUT2" = "yes" ]; then
+        QMAKE_CONFIG="$QMAKE_CONFIG xinput2"
+        QMAKE_VARS="$QMAKE_VARS \"QMAKE_LIBS_X11 = -lXi \$\$QMAKE_LIBS_X11\""
+    fi
     if [ "$CFG_XRENDER" = "yes" ]; then
 	QMAKE_CONFIG="$QMAKE_CONFIG xrender"
 	QMAKE_VARS="$QMAKE_VARS \"QMAKE_LIBS_X11 = -lXrender \$\$QMAKE_LIBS_X11\""
@@ -2664,7 +2704,7 @@ esac
 #     tablet
 #     ipv6
 #
-#     X11     : xftnameunparse x11sm xinerama xcursor xrandr xrender xftfreetype xkb
+#     X11     : xftnameunparse x11sm xinerama xcursor xrandr xinput2 xrender xftfreetype xkb
 #               glib_eventloop (QEventLoop's class layout is the same)
 #
 ALL_OPTIONS="styles tools kernel widgets dialogs iconview workspace network canvas table xml opengl sql stl"
@@ -2999,6 +3039,7 @@ if [ "$PLATFORM_X11" = "yes" ]; then
     echo "Tablet support ...... $CFG_TABLET"
     echo "Xcursor support ..... $CFG_XCURSOR"
     echo "XRandR support ...... $CFG_XRANDR"
+    echo "XInput 2 support .... $CFG_XINPUT2"
     echo "XRender support ..... $CFG_XRENDER"
     if [ "$CFG_FREETYPE" = "yes" ] && [ "$CFG_XFT_PKGCONFIG" = "yes" ]; then
 	echo "Xft support ......... yes (Xft $CFG_XFT_VERSION, pkg-config)"

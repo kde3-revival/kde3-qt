@@ -507,7 +507,7 @@ void QScrollBar::wheelEvent( QWheelEvent *e )
 {
     // in 1/120 of a step: a smooth scroll event has a delta below 120,
     // and the sum must be exact
-    static int offset = 0;
+    static Q_LLONG offset = 0;	// 64 bits: delta * step can exceed an int
     static QScrollBar* offset_owner = 0;
     if (offset_owner != this){
 	offset_owner = this;
@@ -520,12 +520,13 @@ void QScrollBar::wheelEvent( QWheelEvent *e )
 		     pageStep() );
     if ( ( e->state() & ControlButton ) || ( e->state() & ShiftButton ) )
 	step = pageStep();
-    offset += -e->delta()*step;
-    int steps = offset/120;			// towards zero
+    offset += -(Q_LLONG)e->delta()*step;
+    Q_LLONG steps = offset/120;			// towards zero
     if (steps == 0)
 	return;
     offset -= steps*120;
-    setValue( value() + steps );
+    Q_LLONG v = value() + steps;		// setValue() bounds it
+    setValue( v > INT_MAX ? INT_MAX : v < INT_MIN ? INT_MIN : (int)v );
 }
 #endif
 

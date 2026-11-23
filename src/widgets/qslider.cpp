@@ -49,6 +49,7 @@
 #if defined(QT_ACCESSIBILITY_SUPPORT)
 #include "qaccessible.h"
 #endif
+#include <limits.h>
 
 static const int thresholdTime = 300;
 static const int repeatTime = 100;
@@ -515,18 +516,19 @@ void QSlider::wheelEvent( QWheelEvent * e )
 	return;
 
     // in 1/120 of a step: smooth scrolling sends deltas below 120
-    static int offset = 0;
+    static Q_LLONG offset = 0;	// 64 bits: delta * step can exceed an int
     static QSlider* offset_owner = 0;
     if (offset_owner != this){
 	offset_owner = this;
 	offset = 0;
     }
-    offset += -e->delta()*QMAX(pageStep(),lineStep());
-    int steps = offset/120;			// towards zero
+    offset += -(Q_LLONG)e->delta()*QMAX(pageStep(),lineStep());
+    Q_LLONG steps = offset/120;			// towards zero
     if (steps == 0)
 	return;
     offset -= steps*120;
-    setValue( value() + steps );
+    Q_LLONG v = value() + steps;		// setValue() bounds it
+    setValue( v > INT_MAX ? INT_MAX : v < INT_MIN ? INT_MIN : (int)v );
     e->accept();
 }
 #endif

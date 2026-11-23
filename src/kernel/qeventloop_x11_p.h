@@ -45,6 +45,9 @@
 #include "qeventloop.h"
 #include "qapplication.h"
 #include "qt_x11_p.h"
+#ifndef QT_NO_XINPUT2
+#include <X11/extensions/XI2.h> // XI_RawMotion
+#endif
 
 // Must be included before KeyPress and KeyRelease are #undef'ed.
 
@@ -98,6 +101,20 @@ static inline QtX11EventsResult qt_x11_process_events( QEventLoopPrivate * const
 		case EnterNotify:
 		case LeaveNotify:
 		    continue;
+
+#ifndef QT_NO_XINPUT2
+		case GenericEvent:
+		    {
+			// from qapplication_x11.cpp: the raw events of
+			// smooth scrolling are user input
+			extern int qt_xi2_opcode;
+			if ( qt_xi2_opcode >= 0 &&
+			     event.xcookie.extension == qt_xi2_opcode &&
+			     event.xcookie.evtype == XI_RawMotion )
+			    continue;
+		    }
+		    break;
+#endif
 
 		case ClientMessage:
 		    {

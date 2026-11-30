@@ -45,6 +45,7 @@
 #include "qimage.h"
 #include "qmime.h"
 #include "qstrlist.h"
+#include "qplatform_p.h"
 #include <signal.h>
 
 #include <wayland-client.h>
@@ -171,6 +172,16 @@ struct QWlDisplay {
 };
 
 static QWlDisplay *wl = 0;
+
+// The internal platform (qplatform_p.h): no connection, the host composes
+#define WL_INTERNAL ( qt_wl_internal != 0 )
+#define HOST qt_wl_internal
+
+static void flush_display()
+{
+    if ( wl && wl->display )
+	wl_display_flush( wl->display );
+}
 
 static int qt_wl_time()
 {
@@ -535,6 +546,26 @@ void qt_wl_update_size_limits( QWidget *tlw )
 
 static void map_window( QWlWindow *win, QWidget *w )
 {
+    if ( WL_INTERNAL ) {
+	bool popup = w && ( w->testWFlags( Qt::WType_Popup ) ||
+			    ( w->testWFlags( Qt::WStyle_Tool ) &&
+			      !w->testWFlags( Qt::WStyle_NormalBorder ) &&
+			      !w->testWFlags( Qt::WStyle_DialogBorder ) ) );
+	QWlWindow *parent = popup ? popup_parent( w ) : 0;
+	if ( !parent && w && w->parentWidget() )
+	    parent = find_window( w->parentWidget()->topLevelWidget()->winId(), FALSE );
+	win->popup = popup;
+	win->parent = popup ? parent : 0;
+	win->grab = w && w->testWFlags( Qt::WType_Popup );
+	static uint internal_map_counter = 0;
+	win->map_order = ++internal_map_counter;
+	win->mapped = win->configured = win->dirty = TRUE;
+	WLDBG( "internal map %d%s at %d,%d %dx%d", win->id, popup ? " popup" : "",
+	       win->rect.x(), win->rect.y(), win->mw, win->mh );
+	HOST->map( HOST->data, win->id, parent ? parent->id : 0, popup, win->grab,
+		   win->rect.x(), win->rect.y(), win->mw, win->mh );
+	return;
+    }
     win->surface = wl_compositor_create_surface( wl->compositor );
     wl_surface_set_user_data( win->surface, win );
     win->xsurface = xdg_wm_base_get_xdg_surface( wl->wmbase, win->surface );
@@ -600,7 +631,7 @@ static void map_window( QWlWindow *win, QWidget *w )
     win->map_order = ++map_counter;
     win->mapped = TRUE;
     win->configured = FALSE;
-    wl_display_flush( wl->display );
+    flush_display();
 }
 
 static void unmap_window( QWlWindow *win )
@@ -615,6 +646,13 @@ static void unmap_window( QWlWindow *win )
     if ( wl->ptrwin == win ) wl->ptrwin = 0;
     if ( wl->dndwin == win ) wl->dndwin = 0;
     if ( wl->keywin == win ) wl->keywin = 0;
+    if ( WL_INTERNAL ) {
+	HOST->unmap( HOST->data, win->id );
+	win->mapped = win->configured = win->frame_pending = win->need_ack = FALSE;
+	win->popup = win->grab = FALSE;
+	win->parent = 0;
+	return;
+    }
     if ( win->frame_cb ) { wl_callback_destroy( win->frame_cb ); win->frame_cb = 0; }
     if ( win->deco ) { zxdg_toplevel_decoration_v1_destroy( win->deco ); win->deco = 0; }
     if ( win->xpopup ) { xdg_popup_destroy( win->xpopup ); win->xpopup = 0; }
@@ -628,7 +666,7 @@ static void unmap_window( QWlWindow *win )
     win->parent = 0;
     win->cfg_w = win->cfg_h = 0;
     win->cfg_pending = FALSE;
-    wl_display_flush( wl->display );
+    flush_display();
 }
 
 static void send_region( int id, const QRegion &exposed )
@@ -665,6 +703,8 @@ void QWSServer::request_region( int wid, QRegion region )
     rm->commit();
     if ( !win->mapped ) {
 	map_window( win, w );
+    } else if ( WL_INTERNAL ) {
+	HOST->geometry( HOST->data, win->id, br.x(), br.y(), br.width(), br.height() );
     } else if ( win->popup && moved && win->xpopup ) {
 	// a popup moved by Qt (e.g. a combo list placed again): take it down
 	// and up again (xdg_popup.reposition needs xdg_wm_base v3)
@@ -688,7 +728,9 @@ void QWSServer::move_region( const QWSRegionMoveCommand *cmd )
     win->rect.moveBy( cmd->simpleData.dx, cmd->simpleData.dy );
     rm->set( idx, r );
     rm->commit();
-    if ( win->popup && win->mapped && !wl_internal_move ) {
+    if ( WL_INTERNAL && win->mapped )
+	HOST->geometry( HOST->data, win->id, win->rect.x(), win->rect.y(), win->mw, win->mh );
+    if ( !WL_INTERNAL && win->popup && win->mapped && !wl_internal_move ) {
 	// a popup really moves: map it again at the new place
 	QWidget *w = QWidget::find( (WId)win->id );
 	unmap_window( win );
@@ -781,6 +823,11 @@ QRect qt_wl_backing_rect( const QWidget *tlw )
 
 static void commit_window( QWlWindow *win )
 {
+    if ( WL_INTERNAL ) {
+	HOST->update( HOST->data, win->id, win->mem, win->mw, win->mh, win->mw * 4 );
+	win->dirty = FALSE;
+	return;
+    }
     QWlBuffer *b = free_buffer( win );
     if ( !b )
 	return;
@@ -879,7 +926,7 @@ void qt_wl_flush()
 	return;
     // events already read from the socket (by a roundtrip) wait in the
     // queue: the socket notifier would not see them
-    if ( wl_display_dispatch_pending( wl->display ) > 0 )
+    if ( wl->display && wl_display_dispatch_pending( wl->display ) > 0 )
 	apply_configures();
     if ( dump_requested ) {
 	dump_requested = 0;
@@ -892,7 +939,7 @@ void qt_wl_flush()
 	     !win->cfg_pending && win->mem )
 	    commit_window( win );
     }
-    wl_display_flush( wl->display );
+    flush_display();
 }
 
 // QApplication::syncX() on Wayland: what was painted goes out and the
@@ -902,7 +949,8 @@ void qt_wl_sync()
     if ( !wl )
 	return;
     qt_wl_flush();
-    wl_display_roundtrip( wl->display );
+    if ( wl->display )
+	wl_display_roundtrip( wl->display );
 }
 
 /*****************************************************************************
@@ -1039,7 +1087,7 @@ static QIntDict<QWlCursorImage> *cursor_images = 0;
 
 static void define_cursor( int id, int w, int h, int hx, int hy, const uchar *argb, int len )
 {
-    if ( w <= 0 || h <= 0 || len < w * h * 4 || !wl->shm )
+    if ( w <= 0 || h <= 0 || len < w * h * 4 || !wl->shm || WL_INTERNAL )
 	return;
     if ( !cursor_images ) {
 	cursor_images = new QIntDict<QWlCursorImage>;
@@ -1059,6 +1107,11 @@ static void define_cursor( int id, int w, int h, int hx, int hy, const uchar *ar
 
 static void set_custom( int id )
 {
+    if ( WL_INTERNAL ) {
+	// bitmap cursors are not handed over (yet): the default arrow
+	HOST->cursor( HOST->data, "default" );
+	return;
+    }
     QWlCursorImage *img = cursor_images ? cursor_images->find( id ) : 0;
     wl->custom = img ? id : 0;
     if ( !img || !wl->pointer || !wl->enter_serial )
@@ -1076,6 +1129,10 @@ static void set_shape( uint shape )
 {
     wl->shape = shape;
     wl->custom = 0;
+    if ( WL_INTERNAL ) {
+	HOST->cursor( HOST->data, shape ? cursor_names( shape )[0] : 0 );
+	return;
+    }
     if ( !wl->pointer || !wl->enter_serial )
 	return;
     if ( !shape ) {
@@ -1133,6 +1190,21 @@ static void send_mouse( QWlWindow *win )
 }
 
 static void end_grab_op();
+
+static void enter_window( QWlWindow *win, double x, double y )
+{
+    if ( wl->grabwin )
+	end_grab_op();
+    wl->ptrwin = win;
+    wl->px = x;
+    wl->py = y;
+    WLDBG( "enter %d at %.1f,%.1f", wl->ptrwin ? wl->ptrwin->id : 0, wl->px, wl->py );
+    if ( wl->custom )
+	set_custom( wl->custom );
+    else
+	set_shape( wl->shape );
+    send_mouse( wl->ptrwin );
+}
 
 static void pointer_enter( void *, wl_pointer *, uint32_t serial, wl_surface *s,
 			   wl_fixed_t x, wl_fixed_t y )
@@ -1776,7 +1848,7 @@ void qt_wl_clipboard_set( QMimeSource *src, int mode )
 	wl_prim.source = ps;
 	zwp_primary_selection_device_v1_set_selection( wl_pdev, ps, wl->input_serial );
     }
-    wl_display_flush( wl->display );
+    flush_display();
     WLDBG( "%s: set (serial %u)", mode ? "primary" : "clipboard", wl->input_serial );
 }
 
@@ -1864,7 +1936,7 @@ static QByteArray receive_data( void *offer, bool primary, QStrList *mimes, cons
     else
 	wl_data_offer_receive( (wl_data_offer*)offer, mime, p[1] );
     close( p[1] );
-    wl_display_flush( wl->display );
+    flush_display();
     char buf[4096];
     for ( ;; ) {
 	pollfd pfd = { p[0], POLLIN, 0 };
@@ -2045,7 +2117,7 @@ void qt_wl_dnd_answer( void *offer, bool accept, uint actions, uint preferred )
     if ( wl_data_offer_get_version( o->offer ) >= 3 )
 	wl_data_offer_set_actions( o->offer, o->accepted ? actions : 0,
 				   o->accepted ? preferred : 0 );
-    wl_display_flush( wl->display );
+    flush_display();
 }
 
 // the drag left or was dropped: the offer goes (finished if the drop was taken)
@@ -2059,7 +2131,7 @@ void qt_wl_dnd_release( void *offer, bool finish )
 	     wl_data_offer_get_version( o->offer ) >= 3 )
 	    wl_data_offer_finish( o->offer );
 	wl_data_offer_destroy( o->offer );
-	wl_display_flush( wl->display );
+	flush_display();
     }
     if ( dnd_offer == o )
 	dnd_offer = 0;
@@ -2258,7 +2330,7 @@ bool qt_wl_dnd_start( QMimeSource *src, uint actions, QWidget *origin, const QIm
     }
     WLDBG( "dnd: start, %d types, actions %u, serial %u", l.count(), actions, wl->press_serial );
     wl->buttons = 0;            // the compositor has the pointer: no release for us
-    wl_display_flush( wl->display );
+    flush_display();
     return TRUE;
 }
 
@@ -2383,13 +2455,13 @@ static void connection_lost()
 
 int qt_wl_server_fd()
 {
-    return wl ? wl_display_get_fd( wl->display ) : -1;
+    return wl && wl->display ? wl_display_get_fd( wl->display ) : -1;
 }
 
 // The display fd is readable: read and dispatch.
 void qt_wl_read_events()
 {
-    if ( !wl )
+    if ( !wl || !wl->display )
 	return;
     // -1: events are queued already (a roundtrip read them)
     if ( wl_display_prepare_read( wl->display ) == 0 &&
@@ -2416,8 +2488,8 @@ void QWSServer::startup( int )
     if ( getenv( "QT_WAYLAND_DUMP" ) )
 	signal( SIGUSR1, dump_signal );
     wl = new QWlDisplay;
-    wl->display = wl_display_connect( 0 );
-    if ( !wl->display )
+    wl->display = WL_INTERNAL ? 0 : wl_display_connect( 0 );
+    if ( !wl->display && !WL_INTERNAL )
 	qFatal( "Qt/Wayland: cannot connect to the Wayland display (WAYLAND_DISPLAY=%s)",
 		getenv( "WAYLAND_DISPLAY" ) ? getenv( "WAYLAND_DISPLAY" ) : "" );
     wl->registry = 0; wl->compositor = 0; wl->shm = 0; wl->wmbase = 0; wl->seat = 0;
@@ -2434,6 +2506,13 @@ void QWSServer::startup( int )
     // window ids: never valid XIDs (KDE code hands winId() to Xlib)
     wl->repeat_key = 0; wl->next_id = 0x20000000;
     wl->infos.setAutoDelete( TRUE );
+    if ( WL_INTERNAL ) {
+	// the host composes: its layout is our virtual screen
+	wl->out_w = HOST->screen_width > 0 ? HOST->screen_width : 1920;
+	wl->out_h = HOST->screen_height > 0 ? HOST->screen_height : 1080;
+	qwsServer = new QWSServer;
+	return;
+    }
     wl->registry = wl_display_get_registry( wl->display );
     wl_registry_add_listener( wl->registry, &registry_listener, 0 );
     wl_display_roundtrip( wl->display );
@@ -2457,8 +2536,9 @@ void QWSServer::closedown()
     if ( !wl )
 	return;
     delete repeater; repeater = 0;
-    wl_display_flush( wl->display );
-    wl_display_disconnect( wl->display );
+    flush_display();
+    if ( wl->display )
+	wl_display_disconnect( wl->display );
     delete wl; wl = 0;
     delete qwsServer; qwsServer = 0;
 }
@@ -2542,4 +2622,112 @@ void QWSServer::processEventQueue()
 	}
 	delete cmd;
     }
+}
+
+/*****************************************************************************
+  The internal platform's input (qplatform_p.h): the host's calls, the same
+  paths as the wl_pointer and wl_keyboard listeners
+ *****************************************************************************/
+
+void qt3_internal_pointer_enter( int id, double x, double y )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    enter_window( find_window( id, FALSE ), x, y );
+}
+
+void qt3_internal_pointer_motion( double x, double y )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    wl->px = x;
+    wl->py = y;
+    send_mouse( wl->ptrwin );
+}
+
+void qt3_internal_pointer_button( int button, int pressed )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    int b = button == 1 ? Qt::LeftButton : button == 2 ? Qt::RightButton :
+	    button == 3 ? Qt::MidButton : 0;
+    if ( !b )
+	return;
+    if ( pressed )
+	wl->buttons |= b;
+    else
+	wl->buttons &= ~b;
+    send_mouse( wl->ptrwin );
+}
+
+void qt3_internal_pointer_leave( int id )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    QWlWindow *win = find_window( id, FALSE );
+    if ( win && win == wl->ptrwin ) {
+	wl->ptrwin = 0;
+	if ( !wl->buttons )
+	    new QWlDeferred( qt_wl_pointer_left );
+    }
+}
+
+void qt3_internal_pointer_wheel( int delta, int horizontal )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    deliver_wheel( delta, horizontal ? 1 : 0 );
+}
+
+void qt3_internal_keyboard_keymap( const char *keymap )
+{
+    if ( !wl || !WL_INTERNAL || !keymap )
+	return;
+    xkb_keymap *km = xkb_keymap_new_from_string( wl->xkb, keymap, XKB_KEYMAP_FORMAT_TEXT_V1,
+						 XKB_KEYMAP_COMPILE_NO_FLAGS );
+    if ( !km )
+	return;
+    if ( wl->xkbstate ) xkb_state_unref( wl->xkbstate );
+    if ( wl->keymap ) xkb_keymap_unref( wl->keymap );
+    wl->keymap = km;
+    wl->xkbstate = xkb_state_new( km );
+}
+
+void qt3_internal_keyboard_enter( int id )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    QWlWindow *win = find_window( id, FALSE );
+    while ( win && win->popup && win->parent )
+	win = win->parent;
+    wl->keywin = win;
+    send_focus( win, TRUE );
+}
+
+void qt3_internal_keyboard_leave( int id )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    QWlWindow *win = find_window( id, FALSE );
+    if ( win && !win->popup ) {
+	send_focus( win, FALSE );
+	if ( wl->keywin == win )
+	    wl->keywin = 0;
+    }
+}
+
+void qt3_internal_keyboard_key( unsigned int key, int pressed )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    // the host repeats keys itself (wlr_keyboard): no repeater here
+    send_key( key, pressed, FALSE );
+}
+
+void qt3_internal_keyboard_modifiers( unsigned int depressed, unsigned int latched,
+				      unsigned int locked, unsigned int group )
+{
+    if ( !wl || !WL_INTERNAL )
+	return;
+    keyboard_modifiers( 0, 0, 0, depressed, latched, locked, group );
 }

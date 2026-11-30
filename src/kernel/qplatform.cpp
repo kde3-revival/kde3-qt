@@ -25,8 +25,22 @@ static bool set( const char *s )
   KCmdLineArgs refuses options it does not know.  qt_init() also falls back
   to Wayland when the X display cannot be opened and $WAYLAND_DISPLAY is set.
 */
+const Qt3InternalPlatform *qt_wl_internal = 0;
+
+int qt3_internal_platform( const Qt3InternalPlatform *platform )
+{
+    if ( !platform || platform->version < 1 )
+	return FALSE;
+    qt_wl_internal = platform;
+    return TRUE;
+}
+
 void qt_choose_platform()
 {
+    if ( qt_wl_internal ) {
+	qt_wayland = TRUE;	// the Wayland back end, without a connection
+	return;
+    }
     const char *choice = getenv( "QT3_PLATFORM" );
     if ( set( choice ) )
 	qt_wayland = !strcmp( choice, "wayland" );

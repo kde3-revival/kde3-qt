@@ -391,7 +391,7 @@ void setQuiet( QEventLoopGlib *g, bool quiet )
 	if ( quiet && g->wlTag ) {
 	    g_source_remove_unix_fd( g->wlSource.get(), g->wlTag );
 	    g->wlTag = 0;
-	} else if ( !quiet && !g->wlTag ) {
+	} else if ( !quiet && !g->wlTag && d->xfd >= 0 ) {
 	    g->wlTag = g_source_add_unix_fd( g->wlSource.get(), d->xfd, G_IO_IN );
 	}
     }
@@ -1007,11 +1007,13 @@ void QEventLoopGlib::setupX11()
 // as setupX11(), for the Wayland display
 void QEventLoopGlib::setupWayland()
 {
-    if ( wlSource || !qt_is_gui_used || qt_wl_fd() < 0 )
+    // the internal platform (Qt inside the compositor) has no connection:
+    // the source only commits and delivers the queued QWS events
+    if ( wlSource || !qt_is_gui_used || ( qt_wl_fd() < 0 && !qt_wl_internal ) )
 	return;
     d->xfd = qt_wl_fd();
     wlSource.reset( newSource( &wlFuncs, G_PRIORITY_DEFAULT, "Qt Wayland events" ) );
-    wlTag = quiet ? 0 : g_source_add_unix_fd( wlSource.get(), d->xfd, G_IO_IN );
+    wlTag = quiet || d->xfd < 0 ? 0 : g_source_add_unix_fd( wlSource.get(), d->xfd, G_IO_IN );
     if ( socketSource ) {
 	SourcePtr sockets( std::move( socketSource ) ), timers( std::move( timerSource ) );
 	socketSource.reset( newSource( &socketFuncs, G_PRIORITY_DEFAULT, "Qt socket notifiers" ) );

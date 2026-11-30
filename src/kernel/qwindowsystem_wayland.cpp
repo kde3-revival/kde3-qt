@@ -57,6 +57,7 @@
 #include "cursor-shape-v1-client-protocol.h"
 #include "primary-selection-unstable-v1-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
+#include "kde3-shell-v1-client-protocol.h"
 
 #include <sys/mman.h>
 #include <sys/time.h>
@@ -490,6 +491,14 @@ static QWlWindow *popup_parent( QWidget *w )
 
 static xdg_activation_v1 *wl_activation = 0;
 
+// kwin_wayland (kde3-shell-v1): KWin draws the decorations
+static kde3_shell_v1 *wl_kde3_shell = 0;
+
+bool qt_wl_server_decorations()
+{
+    return wl_kde3_shell != 0;
+}
+
 static void token_done( void *data, xdg_activation_token_v1 *t, const char *token )
 {
     QWlWindow *win = wl->windows.find( (int)(long)data );
@@ -610,9 +619,11 @@ static void map_window( QWlWindow *win, QWidget *w )
 	if ( w )
 	    set_size_limits( win, w );
 	if ( wl->decomgr ) {
-	    // we draw the frame (QWSManager): ask for client side
+	    // we draw the frame (QWSManager): ask for client side; KWin
+	    // (kde3-shell) draws its own decorations: server side
 	    win->deco = zxdg_decoration_manager_v1_get_toplevel_decoration( wl->decomgr, win->toplevel );
-	    zxdg_toplevel_decoration_v1_set_mode( win->deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE );
+	    zxdg_toplevel_decoration_v1_set_mode( win->deco, wl_kde3_shell
+		? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE );
 	}
 	WLDBG( "map toplevel %d %dx%d", win->id, win->mw, win->mh );
     }
@@ -2431,6 +2442,8 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
     else if ( !strcmp( iface, wp_cursor_shape_manager_v1_interface.name ) &&
 	      !getenv( "QT_WAYLAND_NO_CURSOR_SHAPE" ) )
 	wl->cursormgr = (wp_cursor_shape_manager_v1*)wl_registry_bind( reg, name, &wp_cursor_shape_manager_v1_interface, 1 );
+    else if ( !strcmp( iface, kde3_shell_v1_interface.name ) )
+	wl_kde3_shell = (kde3_shell_v1*)wl_registry_bind( reg, name, &kde3_shell_v1_interface, 1 );
     else if ( !strcmp( iface, xdg_activation_v1_interface.name ) )
 	wl_activation = (xdg_activation_v1*)wl_registry_bind( reg, name, &xdg_activation_v1_interface, 1 );
     else if ( !strcmp( iface, zwp_primary_selection_device_manager_v1_interface.name ) )

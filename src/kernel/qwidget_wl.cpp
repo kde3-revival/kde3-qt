@@ -75,6 +75,7 @@ extern int *qt_last_y;
 extern WId qt_last_cursor;
 extern bool qws_overrideCursor;
 extern QWidget *qt_pressGrab;
+extern bool qt_wl_server_decorations();	// qwindowsystem_wayland.cpp: kwin_wayland draws the frames
 extern QWidget *qt_mouseGrb;
 extern QRect qt_maxWindowRect;
 extern void qwsUpdateActivePainters();
@@ -296,8 +297,9 @@ void QWidget::create_wl( WId window, bool initializeWindow, bool /*destroyOldWin
 	createTLExtra();
 #endif
 #ifndef QT_NO_QWS_MANAGER
-	if ( testWFlags(WStyle_DialogBorder)
-	     || testWFlags(WStyle_NormalBorder))
+	if ( ( testWFlags(WStyle_DialogBorder)
+	       || testWFlags(WStyle_NormalBorder) )
+	     && !qt_wl_server_decorations() )   // kwin_wayland draws them
 	{
 	    // get size of wm decoration
 	    QRegion r = qt_wl_decoration().region(this, crect);

@@ -76,6 +76,31 @@ extern WId qt_last_cursor;
 extern bool qws_overrideCursor;
 extern QWidget *qt_pressGrab;
 extern bool qt_wl_server_decorations();	// qwindowsystem_wayland.cpp: kwin_wayland draws the frames
+extern void qt_wl_toplevel_moved( QWidget *tlw );	// kde3-shell: the application moved it
+extern bool qt_wl_compositor_move;	// the move comes from the compositor: not sent back
+
+void QWidget::setFrameFromCompositor_wl( int x, int y, int l, int t, int r, int b )
+{
+    if ( !isTopLevel() )
+	return;
+    createTLExtra();
+    QTLWExtra *top = topData();
+    // X11's _NET_FRAME_EXTENTS: pos() and frameGeometry() include KWin's frame
+    top->fleft = l;
+    top->ftop = t;
+    top->fright = r;
+    top->fbottom = b;
+    if ( crect.topLeft() != QPoint( x, y ) ) {
+	qt_wl_compositor_move = TRUE;
+	move( x - l, y - t );
+	qt_wl_compositor_move = FALSE;
+    }
+}
+
+bool QWidget::hasUserPosition_wl() const
+{
+    return extra && extra->topextra && extra->topextra->uspos;
+}
 extern QWidget *qt_mouseGrb;
 extern QRect qt_maxWindowRect;
 extern void qwsUpdateActivePainters();
@@ -1037,6 +1062,10 @@ void QWidget::internalSetGeometry_wl( int x, int y, int w, int h, bool isMove )
     if ( testWFlags(WType_Desktop) )
 	return;
 
+    // the application chose the position (X11: USPosition)
+    if ( isTopLevel() && isMove && extra && extra->topextra )
+	topData()->uspos = 1;
+
     if ( isTopLevel() ) {
 	//### ConfigPending not implemented, do we need it?
 	//setWState( WState_ConfigPending );
@@ -1071,7 +1100,9 @@ void QWidget::internalSetGeometry_wl( int x, int y, int w, int h, bool isMove )
 		}
 #endif
 		qt_fbdpy->requestRegion(winId(), rgn);
-		if ( extra && extra->topextra ) {
+		// kwin_wayland: the frame is KWin's, its extents come from the
+		// compositor (kde3-shell geometry), not from our region
+		if ( extra && extra->topextra && !qt_wl_server_decorations() ) {
 		    QRect br( rgn.boundingRect() );
 		    br = qt_screen->mapFromDevice( br, QSize(qt_screen->deviceWidth(), qt_screen->deviceHeight()) );
 		    extra->topextra->fleft = crect.x()-br.x();
@@ -1082,6 +1113,9 @@ void QWidget::internalSetGeometry_wl( int x, int y, int w, int h, bool isMove )
 	    }
 	}
     }
+
+    if ( isTopLevel() && isMove && isVisible() )
+	qt_wl_toplevel_moved( this );	// kwin_wayland: where the application wants it
 
     if ( isVisible() ) {
 	wl()->isSettingGeometry = TRUE;

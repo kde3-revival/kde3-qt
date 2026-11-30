@@ -17,6 +17,10 @@ public:
     // the Wayland state of the widget (regions, mask, frame), created on
     // first use; hung from QWExtra
     QWidgetWlData *wl() const;
+    // kwin_wayland (kde3-shell): the compositor placed the top-level, its
+    // frame has these extents; the application chose its position
+    void setFrameFromCompositor_wl( int x, int y, int l, int t, int r, int b );
+    bool hasUserPosition_wl() const;
     QGfx *graphicsContext_wl( bool clip_children = TRUE ) const;
     unsigned char *scanLine_wl( int i ) const;
     int bytesPerLine_wl() const;

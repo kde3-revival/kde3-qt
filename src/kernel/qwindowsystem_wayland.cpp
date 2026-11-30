@@ -118,12 +118,13 @@ struct QWlWindow {
     QWlBuffer bufs[3];
     wl_callback *frame_cb;
     QString title;
+    kde3_toplevel_v1 *k3;       // kwin_wayland: position, type, states
 
     QWlWindow( int i ) : id( i ), popup( FALSE ), grab( FALSE ), surface( 0 ), xsurface( 0 ),
 	toplevel( 0 ), xpopup( 0 ), deco( 0 ), parent( 0 ), mem( 0 ), mw( 0 ), mh( 0 ),
 	mapped( FALSE ), configured( FALSE ), dirty( FALSE ), frame_pending( FALSE ),
 	cfg_serial( 0 ), need_ack( FALSE ), cfg_w( 0 ), cfg_h( 0 ), cfg_pending( FALSE ),
-	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 )
+	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 ), k3( 0 )
     { memset( bufs, 0, sizeof(bufs) ); }
 };
 
@@ -495,12 +496,82 @@ static QWlWindow *popup_parent( QWidget *w )
 
 static xdg_activation_v1 *wl_activation = 0;
 
-// kwin_wayland (kde3-shell-v1): KWin draws the decorations
+// kwin_wayland (kde3-shell-v1): KWin draws the decorations; version 2:
+// positions, window types and states (kde3_toplevel_v1)
 static kde3_shell_v1 *wl_kde3_shell = 0;
+static uint wl_kde3_shell_version = 0;
 
 bool qt_wl_server_decorations()
 {
     return wl_kde3_shell != 0;
+}
+
+bool qt_wl_compositor_move = FALSE;
+
+// kde3_toplevel_v1.geometry: Qt follows the compositor, outside the listener
+class QWlFrameFollow : public QObject
+{
+public:
+    QWlFrameFollow( int i, int x, int y, int l, int t, int r, int b )
+	: id( i ), gx( x ), gy( y ), fl( l ), ft( t ), fr( r ), fb( b ) { startTimer( 0 ); }
+protected:
+    void timerEvent( QTimerEvent * ) {
+	QWidget *w = QWidget::find( (WId)id );
+	if ( w && w->isTopLevel() )
+	    w->setFrameFromCompositor_wl( gx, gy, fl, ft, fr, fb );
+	delete this;
+    }
+private:
+    int id, gx, gy, fl, ft, fr, fb;
+};
+
+static void k3_geometry( void *data, kde3_toplevel_v1 *, int32_t x, int32_t y, int32_t, int32_t,
+			 int32_t l, int32_t t, int32_t r, int32_t b )
+{
+    QWlWindow *win = (QWlWindow*)data;
+    WLDBG( "kde3 geometry %d: %d,%d frame %d %d %d %d", win->id, x, y, l, t, r, b );
+    new QWlFrameFollow( win->id, x, y, l, t, r, b );
+}
+static void k3_states( void *, kde3_toplevel_v1 *, uint32_t ) {}
+static const kde3_toplevel_v1_listener k3_listener = { k3_geometry, k3_states };
+
+// what X11 says through _NET_WM_WINDOW_TYPE and _NET_WM_STATE
+static void k3_describe( QWlWindow *win, QWidget *w )
+{
+    uint type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_NORMAL;
+    if ( w->testWFlags( Qt::WStyle_Splash ) )
+	type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH;
+    else if ( w->testWFlags( Qt::WType_Dialog ) )
+	type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_DIALOG;
+    else if ( w->testWFlags( Qt::WStyle_Tool ) )
+	type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_UTILITY;
+    kde3_toplevel_v1_set_window_type( win->k3, type );
+    uint states = 0;
+    if ( w->testWFlags( Qt::WStyle_StaysOnTop ) )
+	states |= KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE;
+    if ( w->testWFlags( Qt::WShowModal ) )
+	states |= KDE3_TOPLEVEL_V1_STATE_MODAL;
+    kde3_toplevel_v1_set_states( win->k3, states );
+    // a position the application chose (or had before it was hidden)
+    if ( w->hasUserPosition_wl() ) {
+	QRect f = w->frameGeometry();
+	WLDBG( "kde3 position %d: %d,%d", win->id, f.x(), f.y() );
+	kde3_toplevel_v1_set_position( win->k3, f.x(), f.y() );
+    }
+}
+
+// QWidget::move() of a mapped top-level (qwidget_wl.cpp)
+void qt_wl_toplevel_moved( QWidget *tlw )
+{
+    if ( !wl || qt_wl_compositor_move )
+	return;
+    QWlWindow *win = find_window( tlw->winId(), FALSE );
+    if ( !win || !win->k3 || !win->mapped )
+	return;
+    QRect f = tlw->frameGeometry();
+    WLDBG( "kde3 move %d: %d,%d", win->id, f.x(), f.y() );
+    kde3_toplevel_v1_set_position( win->k3, f.x(), f.y() );
+    flush_display();
 }
 
 static void token_done( void *data, xdg_activation_token_v1 *t, const char *token )
@@ -622,6 +693,11 @@ static void map_window( QWlWindow *win, QWidget *w )
 	}
 	if ( w )
 	    set_size_limits( win, w );
+	if ( wl_kde3_shell && wl_kde3_shell_version >= 2 && w ) {
+	    win->k3 = kde3_shell_v1_get_toplevel( wl_kde3_shell, win->toplevel );
+	    kde3_toplevel_v1_add_listener( win->k3, &k3_listener, win );
+	    k3_describe( win, w );
+	}
 	if ( wl->decomgr ) {
 	    // we draw the frame (QWSManager): ask for client side; KWin
 	    // (kde3-shell) draws its own decorations: server side
@@ -670,6 +746,7 @@ static void unmap_window( QWlWindow *win )
     }
     if ( win->frame_cb ) { wl_callback_destroy( win->frame_cb ); win->frame_cb = 0; }
     if ( win->deco ) { zxdg_toplevel_decoration_v1_destroy( win->deco ); win->deco = 0; }
+    if ( win->k3 ) { kde3_toplevel_v1_destroy( win->k3 ); win->k3 = 0; }
     if ( win->xpopup ) { xdg_popup_destroy( win->xpopup ); win->xpopup = 0; }
     if ( win->toplevel ) { xdg_toplevel_destroy( win->toplevel ); win->toplevel = 0; }
     if ( win->xsurface ) { xdg_surface_destroy( win->xsurface ); win->xsurface = 0; }
@@ -2446,8 +2523,11 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
     else if ( !strcmp( iface, wp_cursor_shape_manager_v1_interface.name ) &&
 	      !getenv( "QT_WAYLAND_NO_CURSOR_SHAPE" ) )
 	wl->cursormgr = (wp_cursor_shape_manager_v1*)wl_registry_bind( reg, name, &wp_cursor_shape_manager_v1_interface, 1 );
-    else if ( !strcmp( iface, kde3_shell_v1_interface.name ) )
-	wl_kde3_shell = (kde3_shell_v1*)wl_registry_bind( reg, name, &kde3_shell_v1_interface, 1 );
+    else if ( !strcmp( iface, kde3_shell_v1_interface.name ) ) {
+	wl_kde3_shell_version = QMIN( version, 2u );
+	wl_kde3_shell = (kde3_shell_v1*)wl_registry_bind( reg, name, &kde3_shell_v1_interface,
+							   wl_kde3_shell_version );
+    }
     else if ( !strcmp( iface, xdg_activation_v1_interface.name ) )
 	wl_activation = (xdg_activation_v1*)wl_registry_bind( reg, name, &xdg_activation_v1_interface, 1 );
     else if ( !strcmp( iface, zwp_primary_selection_device_manager_v1_interface.name ) )

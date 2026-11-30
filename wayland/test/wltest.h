@@ -12,6 +12,7 @@ public:
     Window();
 protected:
     void resizeEvent( QResizeEvent * );
+    void moveEvent( QMoveEvent * );
     void windowActivationChange( bool );
     bool eventFilter( QObject *, QEvent * );
 private slots:
@@ -30,6 +31,7 @@ private slots:
     void clipboardChanged();
     void printGeometry();
     void about();
+    void delayedMove();
 private:
     QLineEdit *edit_;
     QListBox *list;

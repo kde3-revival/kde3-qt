@@ -320,11 +320,36 @@ void Window::resizeEvent( QResizeEvent *e )
     QTimer::singleShot( 0, this, SLOT(printGeometry()) );
 }
 
+// the frame's position (pos(): with the window manager's frame, as on X11)
+// and the client area's (geometry())
+void Window::moveEvent( QMoveEvent *e )
+{
+    QMainWindow::moveEvent( e );
+    say( QString( "POS: %1,%2 GEO: %3,%4" ).arg( x() ).arg( y() )
+	 .arg( geometry().x() ).arg( geometry().y() ) );
+}
+
+// WLTEST_MOVE=ms:x,y: move() the shown window after ms milliseconds
+void Window::delayedMove()
+{
+    QString m = QString( getenv( "WLTEST_MOVE" ) ).section( ':', 1 );
+    say( "MOVE: " + m );
+    move( m.section( ',', 0, 0 ).toInt(), m.section( ',', 1, 1 ).toInt() );
+}
+
 int main( int argc, char **argv )
 {
     QApplication app( argc, argv );
     Window w;
     w.resize( 560, 420 );
+    // WLTEST_POS=x,y: a position the application restores (X11: USPosition)
+    if ( getenv( "WLTEST_POS" ) ) {
+	QString p = getenv( "WLTEST_POS" );
+	w.move( p.section( ',', 0, 0 ).toInt(), p.section( ',', 1, 1 ).toInt() );
+    }
+    if ( getenv( "WLTEST_MOVE" ) )
+	QTimer::singleShot( QString( getenv( "WLTEST_MOVE" ) ).section( ':', 0, 0 ).toInt(),
+			    &w, SLOT(delayedMove()) );
     app.setMainWidget( &w );
     w.show();
     say( "STARTED" );

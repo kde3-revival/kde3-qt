@@ -437,8 +437,12 @@ static void resize_backing( QWlWindow *win, const QRect &nr )
     int w = nr.width(), h = nr.height();
     uchar *mem = (uchar*)calloc( (size_t)w * h, 4 );
     if ( win->mem ) {
+	// Qt 3's intersection of rectangles apart is not normalized: a width
+	// or height below 0 (a move by more than the window's width)
 	QRect keep = QRect( old.topLeft(), QSize( win->mw, win->mh ) ) & nr;
-	for ( int y = keep.top(); y <= keep.bottom(); y++ )
+	if ( keep.isEmpty() )
+	    keep = QRect();
+	for ( int y = keep.top(); keep.isValid() && y <= keep.bottom(); y++ )
 	    memcpy( mem + ( (y - nr.y())*w + keep.x() - nr.x() )*4,
 		    win->mem + ( (y - old.y())*win->mw + keep.x() - old.x() )*4,
 		    keep.width()*4 );

@@ -95,9 +95,15 @@ class QPaintDevice;
 // Wayland: bitBlt() of the back end (qpaintdevice_wl.cpp)
 void qt_wl_bitBlt( QPaintDevice *dst, int dx, int dy, const QPaintDevice *src,
 		   int sx, int sy, int sw, int sh, Qt::RasterOp rop, bool ignoreMask );
-// Wayland: the screens of QDesktopWidget (count, geometries, empty work
-// areas), new[]-allocated; replaces the arrays it is given
-void qt_wl_screens( int *count, QRect **rects, QRect **workareas );
+class QRect;
+class QSize;
+// Wayland (qwindowsystem_wayland.cpp): the screens of QDesktopWidget, one
+// per output, left to right; their count, the geometries new[]-allocated
+int qt_wl_screens( QRect **rects );
+// the layout's size from 0, 0 (the desktop widget's)
+QSize qt_wl_layout_size();
+// (qapplication_wl.cpp) the outputs changed at run time
+void qt_wl_screens_changed();
 
 class QWidget;
 class QPoint;

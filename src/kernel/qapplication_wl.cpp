@@ -1873,15 +1873,48 @@ void qt_init_wl( int *, char ** )
     }
 }
 
-void qt_wl_screens( int *count, QRect **rects, QRect **workareas )
+class QDesktopWidgetPrivate;
+extern int qt_desktopwidget_screens_changed( QDesktopWidgetPrivate *d, bool reread,
+					     const QRect *old, int oldCount );	// qdesktopwidget_x11.cpp
+extern QRect qt_maxWindowRect;						// qapplication.cpp
+
+// An output came, went or changed (qwindowsystem_wayland.cpp)
+void qt_wl_screens_changed()
 {
-    // TODO: one screen per wl_output (the server binds only the first)
-    *count = 1;
-    delete [] *rects;
-    *rects = new QRect[1];
-    (*rects)[0] = QRect( 0, 0, qt_screen->width(), qt_screen->height() );
-    delete [] *workareas;
-    *workareas = new QRect[1];
+    if ( qApp )
+	qApp->screensChanged_wl();
+}
+
+/*
+  The outputs changed at run time (hotplug, a new mode, the layout): as a
+  RandR change on X11, the desktop widget takes the layout's size (from
+  0, 0), QDesktopWidget its screens again, resized() and workAreaResized()
+  tell the first screen that changed.  The windows stay where they are:
+  the compositor moves those of an output gone (and the maximized ones).
+*/
+void QApplication::screensChanged_wl()
+{
+    QDesktopWidget *dw = desktop();
+    int oldCount = dw->numScreens();
+    QRect *old = new QRect[ oldCount ];
+    for ( int i = 0; i < oldCount; ++i )
+	old[i] = dw->screenGeometry( i );
+    QSize oldSize( dw->size() );
+    dw->crect.setSize( qt_wl_layout_size() );
+    bool sizeChanged = dw->size() != oldSize;
+    if ( sizeChanged ) {
+	QResizeEvent e( dw->size(), oldSize );	// (QDesktopWidget reads its screens)
+	QApplication::sendEvent( dw, &e );
+    }
+    int changed = qt_desktopwidget_screens_changed( dw->d, !sizeChanged, old, oldCount );
+    delete [] old;
+    // the size Qt limits windows to (not re-maximized: the compositor's)
+    qt_maxWindowRect = QRect( QPoint( 0, 0 ), dw->size() );
+    if ( sizeChanged || changed >= 0 ) {
+	int s = changed >= 0 ? changed : 0;
+	emit dw->resized( s );
+	emit dw->workAreaResized( s );
+    }
 }
 
 void qt_cleanup_wl()

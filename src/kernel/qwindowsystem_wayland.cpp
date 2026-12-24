@@ -39,6 +39,7 @@
 #include "qobjectlist.h"
 #include "qsocketnotifier.h"
 #include "qintdict.h"
+#include "qvaluelist.h"
 #include "qptrqueue.h"
 #include "qcursor.h"
 #include "qevent.h"
@@ -57,6 +58,7 @@
 #include "cursor-shape-v1-client-protocol.h"
 #include "primary-selection-unstable-v1-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
+#include "xdg-output-unstable-v1-client-protocol.h"
 #include "kde3-shell-v1-client-protocol.h"
 
 #include <sys/mman.h>
@@ -139,6 +141,18 @@ struct QWlHints {
     QWlHints() : type( -1 ), states( 0 ), mask( 0 ), has_strut( FALSE ) { memset( strut, 0, sizeof(strut) ); }
 };
 
+// One wl_output: all are bound, each is a screen of QDesktopWidget, at its
+// place in the compositor's layout (xdg-output; without it the outputs
+// side by side in the order of the registry).  They come and go at run time
+// (hotplug): the screens follow (qt_wl_screens_changed()).
+struct QWlOutput {
+    uint32_t name;              // the registry's
+    wl_output *output;
+    zxdg_output_v1 *xdg;
+    int mode_w, mode_h, scale;  // the current mode
+    QRect logical;              // xdg-output: place and size in the layout
+};
+
 struct QWlDisplay {
     wl_display *display;
     wl_registry *registry;
@@ -151,8 +165,13 @@ struct QWlDisplay {
     zxdg_decoration_manager_v1 *decomgr;
     wp_cursor_shape_manager_v1 *cursormgr;
     wp_cursor_shape_device_v1 *shapedev;
-    wl_output *output;
-    int out_w, out_h, out_scale;
+    wl_output *output;          // the first one (the cursor's scale)
+    int out_w, out_h, out_scale;    // the layout's size (from 0, 0)
+    QPtrList<QWlOutput> outputs;
+    zxdg_output_manager_v1 *xoutmgr;
+    QValueList<QRect> screens;  // the layout: QDesktopWidget's screens
+    bool layout_dirty;          // an output changed: see apply_outputs()
+    bool layout_ready;          // after startup: changes are announced
 
     QIntDict<QWlWindow> windows;
     QIntDict<QWlHints> hints;   // kdelibs' KWin::setType()/setState() by window id
@@ -2573,22 +2592,167 @@ static void seat_caps( void *, wl_seat *seat, uint32_t caps )
 static void seat_name( void *, wl_seat *, const char * ) {}
 static const wl_seat_listener seat_listener = { seat_caps, seat_name };
 
+/*****************************************************************************
+  The outputs: QDesktopWidget's screens
+ *****************************************************************************/
+
 static void output_geometry( void *, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t,
 			     const char *, const char *, int32_t ) {}
-static void output_mode( void *, wl_output *, uint32_t flags, int32_t w, int32_t h, int32_t )
+static void output_mode( void *data, wl_output *, uint32_t flags, int32_t w, int32_t h, int32_t )
 {
+    QWlOutput *o = (QWlOutput*)data;
     if ( flags & WL_OUTPUT_MODE_CURRENT ) {
-	wl->out_w = w;
-	wl->out_h = h;
+	o->mode_w = w;
+	o->mode_h = h;
+	wl->layout_dirty = TRUE;
     }
 }
-static void output_done( void *, wl_output * ) {}
-static void output_scale( void *, wl_output *, int32_t s ) { wl->out_scale = s; }
+static void output_done( void *, wl_output * ) { wl->layout_dirty = TRUE; }
+static void output_scale( void *data, wl_output *output, int32_t s )
+{
+    ((QWlOutput*)data)->scale = s;
+    if ( output == wl->output )
+	wl->out_scale = s;
+    wl->layout_dirty = TRUE;
+}
 static void output_name( void *, wl_output *, const char * ) {}
 static void output_desc( void *, wl_output *, const char * ) {}
 static const wl_output_listener output_listener = {
     output_geometry, output_mode, output_done, output_scale, output_name, output_desc
 };
+
+static void xdg_output_position( void *data, zxdg_output_v1 *, int32_t x, int32_t y )
+{
+    QWlOutput *o = (QWlOutput*)data;
+    o->logical.moveTopLeft( QPoint( x, y ) );
+    wl->layout_dirty = TRUE;
+}
+static void xdg_output_size( void *data, zxdg_output_v1 *, int32_t w, int32_t h )
+{
+    QWlOutput *o = (QWlOutput*)data;
+    o->logical.setSize( QSize( w, h ) );
+    wl->layout_dirty = TRUE;
+}
+// (version 3: wl_output.done ends a change, xdg_output.done is not sent)
+static void xdg_output_done( void *, zxdg_output_v1 * ) { wl->layout_dirty = TRUE; }
+static void xdg_output_name( void *, zxdg_output_v1 *, const char * ) {}
+static void xdg_output_desc( void *, zxdg_output_v1 *, const char * ) {}
+static const zxdg_output_v1_listener xdg_output_listener = {
+    xdg_output_position, xdg_output_size, xdg_output_done, xdg_output_name, xdg_output_desc
+};
+
+static void watch_xdg_output( QWlOutput *o )
+{
+    if ( !wl->xoutmgr || o->xdg )
+	return;
+    o->xdg = zxdg_output_manager_v1_get_xdg_output( wl->xoutmgr, o->output );
+    zxdg_output_v1_add_listener( o->xdg, &xdg_output_listener, o );
+}
+
+static void add_output( wl_registry *reg, uint32_t name, uint32_t version )
+{
+    QWlOutput *o = new QWlOutput;
+    o->name = name;
+    o->output = (wl_output*)wl_registry_bind( reg, name, &wl_output_interface, QMIN( version, 4u ) );
+    o->xdg = 0;
+    o->mode_w = o->mode_h = 0;
+    o->scale = 1;
+    wl_output_add_listener( o->output, &output_listener, o );
+    wl->outputs.append( o );
+    if ( !wl->output )
+	wl->output = o->output;
+    watch_xdg_output( o );
+    wl->layout_dirty = TRUE;
+}
+
+static void remove_output( uint32_t name )
+{
+    for ( QWlOutput *o = wl->outputs.first(); o; o = wl->outputs.next() ) {
+	if ( o->name != name )
+	    continue;
+	if ( o->xdg )
+	    zxdg_output_v1_destroy( o->xdg );
+	if ( wl_output_get_version( o->output ) >= WL_OUTPUT_RELEASE_SINCE_VERSION )
+	    wl_output_release( o->output );
+	else
+	    wl_output_destroy( o->output );
+	bool first = o->output == wl->output;
+	wl->outputs.remove();   // (auto-delete)
+	if ( first ) {
+	    QWlOutput *f = wl->outputs.first();
+	    wl->output = f ? f->output : 0;
+	    wl->out_scale = f ? f->scale : 1;
+	}
+	wl->layout_dirty = TRUE;
+	return;
+    }
+}
+
+// The outputs' geometries in the layout, as QDesktopWidget's screens: left
+// to right, then top to bottom (as X11's RandR monitors without a primary)
+static QValueList<QRect> output_layout()
+{
+    QValueList<QRect> l;
+    int x = 0;  // without xdg-output: side by side
+    for ( QWlOutput *o = wl->outputs.first(); o; o = wl->outputs.next() ) {
+	QRect r = o->logical;
+	if ( !r.isValid() ) {
+	    int sc = o->scale > 0 ? o->scale : 1;
+	    r = QRect( x, 0, o->mode_w / sc, o->mode_h / sc );
+	}
+	if ( r.width() <= 0 || r.height() <= 0 )
+	    continue;   // (not described yet)
+	x = QMAX( x, r.right() + 1 );
+	QValueList<QRect>::Iterator it = l.begin();
+	while ( it != l.end() && ( (*it).x() < r.x() || ( (*it).x() == r.x() && (*it).y() <= r.y() ) ) )
+	    ++it;
+	l.insert( it, r );
+    }
+    return l;
+}
+
+// After the events of a dispatch: the layout again if an output changed.
+// None left (all unplugged, a lid closed): the last layout stays, as X11's
+// root window keeps its size, until one comes back.
+static void apply_outputs( bool announce )
+{
+    if ( !wl->layout_dirty )
+	return;
+    wl->layout_dirty = FALSE;
+    QValueList<QRect> l = output_layout();
+    if ( l.isEmpty() || l == wl->screens )
+	return;
+    WLDBG( "outputs: %d", (int)l.count() );
+    wl->screens = l;
+    QRect all;
+    for ( QValueList<QRect>::ConstIterator it = l.begin(); it != l.end(); ++it )
+	all |= *it;
+    wl->out_w = all.right() + 1;    // (from 0, 0: the root window of X11)
+    wl->out_h = all.bottom() + 1;
+    if ( announce && wl->layout_ready && qApp )
+	qt_wl_screens_changed();
+}
+
+int qt_wl_screens( QRect **rects )
+{
+    if ( !wl || wl->screens.isEmpty() ) {
+	// the internal platform (the host's layout), or nothing known yet
+	*rects = new QRect[1];
+	(*rects)[0] = QRect( 0, 0, wl ? wl->out_w : 1920, wl ? wl->out_h : 1080 );
+	return 1;
+    }
+    int n = wl->screens.count();
+    *rects = new QRect[n];
+    int i = 0;
+    for ( QValueList<QRect>::ConstIterator it = wl->screens.begin(); it != wl->screens.end(); ++it )
+	(*rects)[i++] = *it;
+    return n;
+}
+
+QSize qt_wl_layout_size()
+{
+    return wl ? QSize( wl->out_w, wl->out_h ) : QSize( 1920, 1080 );
+}
 
 static void registry_global( void *, wl_registry *reg, uint32_t name, const char *iface,
 			     uint32_t version )
@@ -2604,9 +2768,13 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
 	wl_seat_version = QMIN( version, 8u );     // 8: axis_value120
 	wl->seat = (wl_seat*)wl_registry_bind( reg, name, &wl_seat_interface, wl_seat_version );
 	wl_seat_add_listener( wl->seat, &seat_listener, 0 );
-    } else if ( !strcmp( iface, wl_output_interface.name ) && !wl->output ) {
-	wl->output = (wl_output*)wl_registry_bind( reg, name, &wl_output_interface, QMIN( version, 4u ) );
-	wl_output_add_listener( wl->output, &output_listener, 0 );
+    } else if ( !strcmp( iface, wl_output_interface.name ) ) {
+	add_output( reg, name, version );
+    } else if ( !strcmp( iface, zxdg_output_manager_v1_interface.name ) && !wl->xoutmgr ) {
+	wl->xoutmgr = (zxdg_output_manager_v1*)wl_registry_bind( reg, name, &zxdg_output_manager_v1_interface,
+								  QMIN( version, 3u ) );
+	for ( QWlOutput *o = wl->outputs.first(); o; o = wl->outputs.next() )
+	    watch_xdg_output( o );
     } else if ( !strcmp( iface, zxdg_decoration_manager_v1_interface.name ) )
 	wl->decomgr = (zxdg_decoration_manager_v1*)wl_registry_bind( reg, name, &zxdg_decoration_manager_v1_interface, 1 );
     else if ( !strcmp( iface, wp_cursor_shape_manager_v1_interface.name ) &&
@@ -2624,7 +2792,10 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
     else if ( !strcmp( iface, wl_data_device_manager_interface.name ) )
 	wl->ddm = (wl_data_device_manager*)wl_registry_bind( reg, name, &wl_data_device_manager_interface, QMIN( version, 3u ) );
 }
-static void registry_remove( void *, wl_registry *, uint32_t ) {}
+static void registry_remove( void *, wl_registry *, uint32_t name )
+{
+    remove_output( name );
+}
 static const wl_registry_listener registry_listener = { registry_global, registry_remove };
 
 /*****************************************************************************
@@ -2660,6 +2831,7 @@ void qt_wl_read_events()
 	return;
     }
     apply_configures();
+    apply_outputs( TRUE );
 }
 
 /*****************************************************************************
@@ -2682,6 +2854,8 @@ void QWSServer::startup( int )
     wl->registry = 0; wl->compositor = 0; wl->shm = 0; wl->wmbase = 0; wl->seat = 0;
     wl->pointer = 0; wl->keyboard = 0; wl->decomgr = 0; wl->cursormgr = 0; wl->shapedev = 0;
     wl->output = 0; wl->out_w = 1920; wl->out_h = 1080; wl->out_scale = 1;
+    wl->outputs.setAutoDelete( TRUE );
+    wl->xoutmgr = 0; wl->layout_dirty = FALSE; wl->layout_ready = FALSE;
     wl->ptrwin = wl->keywin = wl->grabwin = wl->pending_out = 0; wl->px = wl->py = 0; wl->buttons = wl->mods = 0;
     wl->ptr_serial = wl->input_serial = wl->enter_serial = wl->grab_serial = 0;
     wl->press_serial = 0; wl->dndwin = 0;
@@ -2706,10 +2880,9 @@ void QWSServer::startup( int )
     wl_display_roundtrip( wl->display );   // seat caps, output modes
     if ( !wl->compositor || !wl->shm || !wl->wmbase )
 	qFatal( "Qt/Wayland: the compositor lacks wl_compositor, wl_shm or xdg_wm_base" );
-    if ( wl->out_scale > 1 ) {
-	wl->out_w /= wl->out_scale;
-	wl->out_h /= wl->out_scale;
-    }
+    // the layout's size: the virtual screen (scaled outputs: logical)
+    apply_outputs( FALSE );
+    wl->layout_ready = TRUE;
     qwsServer = new QWSServer;
 }
 

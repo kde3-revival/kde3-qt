@@ -84,6 +84,7 @@ public:
 
     void init();
     void initScreens( Display *dpy );
+    void initScreensWl();
 
     bool use_xinerama; // virtual desktop: Xinerama or RandR monitors
     int defaultScreen;
@@ -200,8 +201,8 @@ static int qt_xrandr_monitor_rects( QRect **rects )
 
 void QDesktopWidgetPrivate::init()
 {
-    // Wayland (qapplication_wl.cpp): the screens are the outputs
-    QT_WL_DISPATCH( qt_wl_screens( &screenCount, &rects, &workareas ); return );
+    // Wayland (qwindowsystem_wayland.cpp): the screens are the outputs
+    QT_WL_DISPATCH( initScreensWl(); return );
     // the arrays are kept when the number of screens stays the same: the
     // references screenGeometry() and availableGeometry() return stay
     // valid across a change of the monitors
@@ -244,6 +245,32 @@ void QDesktopWidgetPrivate::init()
 	delete [] oldRects;
 	delete [] oldWorkareas;
     }
+}
+
+/*
+  Wayland: one screen per output, a virtual desktop as RandR monitors (the
+  work areas are the screens: kdelibs has the window manager's).  The
+  arrays stay when the number of screens does (as above).
+*/
+void QDesktopWidgetPrivate::initScreensWl()
+{
+    QRect *r = 0;
+    int n = qt_wl_screens( &r );
+    use_xinerama = TRUE;
+    defaultScreen = 0;
+    if ( rects && n == screenCount ) {
+	for ( int i = 0; i < n; ++i ) {
+	    rects[i] = r[i];
+	    workareas[i] = QRect();
+	}
+	delete [] r;
+	return;
+    }
+    delete [] rects;
+    delete [] workareas;
+    rects = r;
+    screenCount = n;
+    workareas = new QRect[ n ];
 }
 
 void QDesktopWidgetPrivate::initScreens( Display *dpy )

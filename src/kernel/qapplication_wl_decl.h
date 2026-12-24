@@ -22,3 +22,6 @@ private:
     static QWidget *findWidget_wl( const QObjectList &list, const QPoint &pos, bool rec );
     friend class QETWidgetWl;
     friend int qt_wl_process_events( int flags );
+    // the outputs changed (hotplug)
+    void screensChanged_wl();
+    friend void qt_wl_screens_changed();

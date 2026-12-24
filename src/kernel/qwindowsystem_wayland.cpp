@@ -793,8 +793,17 @@ static void map_window( QWlWindow *win, QWidget *w )
 	xdg_toplevel_set_title( win->toplevel, win->title.utf8() );
 	QCString appid = qApp ? QCString( qApp->name() ) : QCString( "qt3" );
 	xdg_toplevel_set_app_id( win->toplevel, appid );
-	if ( w && w->parentWidget() ) {
-	    QWlWindow *pw = find_window( w->parentWidget()->topLevelWidget()->winId(), FALSE );
+	// the parent: the widget's, else for a modal dialog the visible main
+	// widget (QDialog::show()'s transient-for hint on X11)
+	QWidget *pwid = 0;
+	if ( w && w->parentWidget() )
+	    pwid = w->parentWidget()->topLevelWidget();
+	else if ( w && w->testWFlags( Qt::WShowModal ) && qApp && qApp->mainWidget()
+		  && qApp->mainWidget() != w && qApp->mainWidget()->isVisible()
+		  && !qApp->mainWidget()->isMinimized() )
+	    pwid = qApp->mainWidget();
+	if ( pwid ) {
+	    QWlWindow *pw = find_window( pwid->winId(), FALSE );
 	    if ( pw && pw->toplevel )
 		xdg_toplevel_set_parent( win->toplevel, pw->toplevel );
 	}

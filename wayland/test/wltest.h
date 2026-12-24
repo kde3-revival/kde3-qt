@@ -32,6 +32,7 @@ private slots:
     void printGeometry();
     void about();
     void delayedMove();
+    void orphanDialog();
 private:
     QLineEdit *edit_;
     QListBox *list;

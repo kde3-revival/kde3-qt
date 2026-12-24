@@ -337,6 +337,16 @@ void Window::delayedMove()
     move( m.section( ',', 0, 0 ).toInt(), m.section( ',', 1, 1 ).toInt() );
 }
 
+// WLTEST_ORPHAN_DIALOG=ms: a modal dialog without a parent after ms
+// milliseconds (Qt gives it the main window as its parent, as KDE's
+// message boxes of KDialogQueue get on X11)
+void Window::orphanDialog()
+{
+    say( "ORPHAN: open" );
+    QMessageBox::information( 0, "Orphan", QString::fromUtf8( "Un dialog modal fără părinte." ) );
+    say( "DIALOG: closed" );
+}
+
 int main( int argc, char **argv )
 {
     QApplication app( argc, argv );
@@ -350,6 +360,8 @@ int main( int argc, char **argv )
     if ( getenv( "WLTEST_MOVE" ) )
 	QTimer::singleShot( QString( getenv( "WLTEST_MOVE" ) ).section( ':', 0, 0 ).toInt(),
 			    &w, SLOT(delayedMove()) );
+    if ( getenv( "WLTEST_ORPHAN_DIALOG" ) )
+	QTimer::singleShot( atoi( getenv( "WLTEST_ORPHAN_DIALOG" ) ), &w, SLOT(orphanDialog()) );
     app.setMainWidget( &w );
     w.show();
     say( "STARTED" );

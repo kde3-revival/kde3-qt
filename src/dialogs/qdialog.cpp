@@ -673,6 +673,9 @@ bool QDialog::event( QEvent *e )
 
 #if defined(Q_WS_X11)
 extern "C" { int XSetTransientForHint( Display *, unsigned long, unsigned long ); }
+#if defined(QT_WL_BACKEND)
+extern Q_EXPORT bool qt_wayland; // (kernel/qplatform_p.h)
+#endif
 #endif // Q_WS_X11
 
 /*!
@@ -704,7 +707,12 @@ void QDialog::show()
 	setWindowState(state);
 
 #if defined(Q_WS_X11)
-    if (!parentWidget() && testWFlags(WShowModal)
+    // (Wayland: the back end makes the main widget its parent when it maps)
+    if (
+#if defined(QT_WL_BACKEND)
+	!qt_wayland &&
+#endif
+	!parentWidget() && testWFlags(WShowModal)
 	&& qApp->mainWidget() && qApp->mainWidget()->isVisible()
 	&& !qApp->mainWidget()->isMinimized()) {
 	// make sure the transient for hint is set properly for modal dialogs

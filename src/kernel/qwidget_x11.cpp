@@ -697,8 +697,13 @@ void QWidget::create( WId window, bool initializeWindow, bool destroyOldWindow)
 	    qt_x11_enforce_cursor( this );
     }
 
-    if ( destroyw )
+    if ( destroyw ) {
+#ifndef QT_NO_XINPUT2
+	extern void qt_xi2_window_destroyed( WId ); // qapplication_x11.cpp
+	qt_xi2_window_destroyed( destroyw );		// smooth scrolling
+#endif
 	qt_XDestroyWindow( this, dpy, destroyw );
+    }
 }
 
 
@@ -889,8 +894,13 @@ void QWidget::reparentSys( QWidget *parent, WFlags f, const QPoint &p, bool show
     }
     if ( showIt )
 	show();
-    if ( old_winid )
+    if ( old_winid ) {
+#ifndef QT_NO_XINPUT2
+	extern void qt_xi2_window_destroyed( WId ); // qapplication_x11.cpp
+	qt_xi2_window_destroyed( old_winid );		// smooth scrolling
+#endif
 	qt_XDestroyWindow( this, dpy, old_winid );
+    }
     if ( setcurs )
 	setCursor(oldcurs);
 

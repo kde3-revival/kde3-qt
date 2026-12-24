@@ -4606,7 +4606,11 @@ struct QtXI2Used				// a smooth movement that was used
     int device;
     int axis;
 };
-static QtXI2Used qt_xi2_used[32];
+// Both rings hold what an application busy for seconds leaves queued (a
+// touchpad sends ~100 movements a second): an emulated core press whose
+// movement fell out of them would scroll a second time.
+#define QT_XI2_RING 1024
+static QtXI2Used qt_xi2_used[QT_XI2_RING];
 static int qt_xi2_used_next = 0;
 
 struct QtXI2Press				// a raw press of a button 4-7
@@ -4617,7 +4621,7 @@ struct QtXI2Press				// a raw press of a button 4-7
     int axis;
     bool emulated;
 };
-static QtXI2Press qt_xi2_presses[32];
+static QtXI2Press qt_xi2_presses[QT_XI2_RING];
 static int qt_xi2_presses_next = 0;
 
 static void qt_xi2_read();
@@ -4927,8 +4931,8 @@ static void qt_xi2_scroll( Time time, int device, const double d[2], bool movedL
 	    break;
 	}
     }
-    if ( !dev )
-	return;
+    if ( !dev || !qt_xi2_selected )
+	return;				// (queued before a deselection)
 
     // the cases where the core buttons work as before
     if ( qt_xi2_exclude_user_input || sm_blockUserInput ||
@@ -4945,6 +4949,22 @@ static void qt_xi2_scroll( Time time, int device, const double d[2], bool movedL
     }
     if ( !target || qt_xi2_held )
 	return;				// a held button grabbed the pointer
+
+    uint mods = qt_xi2_mods;
+    if ( qt_xi2_xkb_event < 0 ) {
+	// no XKB: ask
+	Window root, child;
+	int rx, ry, wx, wy;
+	unsigned int mask;
+	if ( XQueryPointer( qt_xi2_dpy, target->winId(), &root, &child, &rx, &ry, &wx, &wy, &mask ) )
+	    mods = mask;
+    }
+    // Alt and Super + the wheel are the window manager's (KWin's window
+    // actions, a zoom, a hot key): its grab of the core buttons sees them,
+    // the raw events would scroll the window as well.  (Alt + the wheel
+    // in a window: horizontal, by the core buttons as before.)
+    if ( mods & ( Mod1Mask | Mod4Mask ) )
+	return;
     if ( app_do_modal ) {
 	XEvent b;
 	memset( &b, 0, sizeof( b ) );
@@ -4961,7 +4981,7 @@ static void qt_xi2_scroll( Time time, int device, const double d[2], bool movedL
 	if ( d[a] == 0 || direction == 0 )
 	    continue;
 	QtXI2Used &u = qt_xi2_used[ qt_xi2_used_next ];
-	qt_xi2_used_next = ( qt_xi2_used_next + 1 ) % 32;
+	qt_xi2_used_next = ( qt_xi2_used_next + 1 ) % QT_XI2_RING;
 	u.time = time;
 	u.device = device;
 	u.axis = a;
@@ -4978,23 +4998,11 @@ static void qt_xi2_scroll( Time time, int device, const double d[2], bool movedL
 	delta[a] = q;
     }
 
-    uint mods = qt_xi2_mods;
-    if ( qt_xi2_xkb_event < 0 ) {
-	// no XKB: ask
-	Window root, child;
-	int rx, ry, wx, wy;
-	unsigned int mask;
-	if ( XQueryPointer( qt_xi2_dpy, target->winId(), &root, &child, &rx, &ry, &wx, &wy, &mask ) )
-	    mods = mask;
-    }
     const int state = translateButtonState( mods & 0xff );
     const int x_root = qt_xi2_target_x, y_root = qt_xi2_target_y;
     QGuardedPtr<QWidget> guard = target;
     if ( delta[0] ) {
-	// Alt turns the wheel horizontal, as for the core buttons
-	((QETWidget *) target)->translateWheelEvent( x_root, y_root, delta[0], state,
-						     ( state & Qt::AltButton ) ? Qt::Horizontal
-									       : Qt::Vertical );
+	((QETWidget *) target)->translateWheelEvent( x_root, y_root, delta[0], state, Qt::Vertical );
     }
     if ( delta[1] && !guard.isNull() )
 	((QETWidget *) (QWidget *) guard)->translateWheelEvent( x_root, y_root, delta[1],
@@ -5153,7 +5161,7 @@ static void qt_xi2_read()
 		if ( item.button >= 4 && item.button <= 7 ) {
 		    if ( item.type == QtXI2Item::Press ) {
 			QtXI2Press &p = qt_xi2_presses[ qt_xi2_presses_next ];
-			qt_xi2_presses_next = ( qt_xi2_presses_next + 1 ) % 32;
+			qt_xi2_presses_next = ( qt_xi2_presses_next + 1 ) % QT_XI2_RING;
 			p.time = item.time;
 			p.device = item.device;
 			p.button = qt_xi2_map[ item.button ];
@@ -5191,13 +5199,13 @@ static bool qt_xi2_emulated_wheel( Time t, int button )
     // everything up to this press: the raw events come first
     XSync( qt_xi2_dpy, False );
     qt_xi2_read();
-    for ( int i = 0; i < 32; ++i ) {
+    for ( int i = 0; i < QT_XI2_RING; ++i ) {
 	const QtXI2Press &p = qt_xi2_presses[i];
 	if ( p.time != t || p.button != button )
 	    continue;
 	if ( !p.emulated )
 	    return FALSE;			// a real wheel click
-	for ( int j = 0; j < 32; ++j ) {
+	for ( int j = 0; j < QT_XI2_RING; ++j ) {
 	    const QtXI2Used &u = qt_xi2_used[j];
 	    if ( u.time == t && u.device == p.device && u.axis == p.axis )
 		return TRUE;
@@ -5211,7 +5219,7 @@ static bool qt_xi2_emulated_wheel( Time t, int button )
 	if ( qt_xi2_map[b] == button )
 	    axis = b <= 5 ? 0 : 1;
     }
-    for ( int j = 0; j < 32 && axis >= 0; ++j ) {
+    for ( int j = 0; j < QT_XI2_RING && axis >= 0; ++j ) {
 	const QtXI2Used &u = qt_xi2_used[j];
 	if ( u.time == t && u.axis == axis )
 	    return TRUE;

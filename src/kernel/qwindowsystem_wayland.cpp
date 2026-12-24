@@ -119,13 +119,22 @@ struct QWlWindow {
     wl_callback *frame_cb;
     QString title;
     kde3_toplevel_v1 *k3;       // kwin_wayland: position, type, states
+    uint wm_id;                 // kwin_wayland: the id in kde3_wm_v1 (0: not known)
 
     QWlWindow( int i ) : id( i ), popup( FALSE ), grab( FALSE ), surface( 0 ), xsurface( 0 ),
 	toplevel( 0 ), xpopup( 0 ), deco( 0 ), parent( 0 ), mem( 0 ), mw( 0 ), mh( 0 ),
 	mapped( FALSE ), configured( FALSE ), dirty( FALSE ), frame_pending( FALSE ),
 	cfg_serial( 0 ), need_ack( FALSE ), cfg_w( 0 ), cfg_h( 0 ), cfg_pending( FALSE ),
-	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 ), k3( 0 )
+	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 ), k3( 0 ), wm_id( 0 )
     { memset( bufs, 0, sizeof(bufs) ); }
+};
+
+// what the application says about a top-level (X11: _NET_WM_WINDOW_TYPE,
+// _NET_WM_STATE written before or after it is mapped): kept for its life
+struct QWlHints {
+    int type;                   // kde3_toplevel_v1 window_type, -1: Qt's own
+    uint states, mask;          // the states set (or cleared) in mask
+    QWlHints() : type( -1 ), states( 0 ), mask( 0 ) {}
 };
 
 struct QWlDisplay {
@@ -144,6 +153,7 @@ struct QWlDisplay {
     int out_w, out_h, out_scale;
 
     QIntDict<QWlWindow> windows;
+    QIntDict<QWlHints> hints;   // kdelibs' KWin::setType()/setState() by window id
     QWlWindow *ptrwin, *keywin;
     QWlWindow *grabwin;         // being moved or resized by the compositor
     QWlWindow *pending_out;     // its focus out, held back during the grab
@@ -533,7 +543,49 @@ static void k3_geometry( void *data, kde3_toplevel_v1 *, int32_t x, int32_t y, i
     new QWlFrameFollow( win->id, x, y, l, t, r, b );
 }
 static void k3_states( void *, kde3_toplevel_v1 *, uint32_t ) {}
-static const kde3_toplevel_v1_listener k3_listener = { k3_geometry, k3_states };
+static void k3_window_id( void *data, kde3_toplevel_v1 *, uint32_t id )
+{
+    QWlWindow *win = (QWlWindow*)data;
+    WLDBG( "kde3 window id %d: %u", win->id, id );
+    win->wm_id = id;
+}
+static const kde3_toplevel_v1_listener k3_listener = { k3_geometry, k3_states, k3_window_id };
+
+// kdelibs (KWin, KWinModule): the id kwin_wayland knows a top-level of
+// ours by (kde3_toplevel_v1.window_id), 0 if none
+uint qt_wl_window_id( WId wid )
+{
+    if ( !wl )
+	return 0;
+    QWlWindow *win = find_window( (int)wid, FALSE );
+    return win ? win->wm_id : 0;
+}
+
+static void k3_describe( QWlWindow *win, QWidget *w );
+
+// kdelibs (KWin::setType(), KWin::setState() of a window of ours): the
+// type (-1: unchanged) and the states in mask, sent now if it is mapped,
+// else when it is
+void qt_wl_set_window_hints( WId wid, int type, uint states, uint mask )
+{
+    if ( !wl )
+	return;
+    QWlHints *h = wl->hints.find( (int)wid );
+    if ( !h ) {
+	h = new QWlHints;
+	wl->hints.insert( (int)wid, h );
+    }
+    if ( type >= 0 )
+	h->type = type;
+    h->states = ( h->states & ~mask ) | ( states & mask );
+    h->mask |= mask;
+    QWlWindow *win = find_window( (int)wid, FALSE );
+    QWidget *w = QWidget::find( wid );
+    if ( win && win->k3 && w ) {
+	k3_describe( win, w );
+	wl_display_flush( wl->display );
+    }
+}
 
 // what X11 says through _NET_WM_WINDOW_TYPE and _NET_WM_STATE
 static void k3_describe( QWlWindow *win, QWidget *w )
@@ -545,12 +597,17 @@ static void k3_describe( QWlWindow *win, QWidget *w )
 	type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_DIALOG;
     else if ( w->testWFlags( Qt::WStyle_Tool ) )
 	type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_UTILITY;
-    kde3_toplevel_v1_set_window_type( win->k3, type );
     uint states = 0;
     if ( w->testWFlags( Qt::WStyle_StaysOnTop ) )
 	states |= KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE;
     if ( w->testWFlags( Qt::WShowModal ) )
 	states |= KDE3_TOPLEVEL_V1_STATE_MODAL;
+    if ( QWlHints *h = wl->hints.find( win->id ) ) {
+	if ( h->type >= 0 )
+	    type = h->type;
+	states = ( states & ~h->mask ) | ( h->states & h->mask );
+    }
+    kde3_toplevel_v1_set_window_type( win->k3, type );
     kde3_toplevel_v1_set_states( win->k3, states );
     // a position the application chose (or had before it was hidden)
     if ( w->hasUserPosition_wl() ) {
@@ -747,6 +804,7 @@ static void unmap_window( QWlWindow *win )
     if ( win->frame_cb ) { wl_callback_destroy( win->frame_cb ); win->frame_cb = 0; }
     if ( win->deco ) { zxdg_toplevel_decoration_v1_destroy( win->deco ); win->deco = 0; }
     if ( win->k3 ) { kde3_toplevel_v1_destroy( win->k3 ); win->k3 = 0; }
+    win->wm_id = 0;              // a new toplevel gets a new id
     if ( win->xpopup ) { xdg_popup_destroy( win->xpopup ); win->xpopup = 0; }
     if ( win->toplevel ) { xdg_toplevel_destroy( win->toplevel ); win->toplevel = 0; }
     if ( win->xsurface ) { xdg_surface_destroy( win->xsurface ); win->xsurface = 0; }
@@ -836,6 +894,7 @@ void QWSServer::move_region( const QWSRegionMoveCommand *cmd )
 void QWSServer::destroy_region( const QWSRegionDestroyCommand *cmd )
 {
     int id = cmd->simpleData.windowid;
+    wl->hints.remove( id );
     QWlWindow *win = find_window( id, FALSE );
     if ( !win )
 	return;
@@ -2524,7 +2583,7 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
 	      !getenv( "QT_WAYLAND_NO_CURSOR_SHAPE" ) )
 	wl->cursormgr = (wp_cursor_shape_manager_v1*)wl_registry_bind( reg, name, &wp_cursor_shape_manager_v1_interface, 1 );
     else if ( !strcmp( iface, kde3_shell_v1_interface.name ) ) {
-	wl_kde3_shell_version = QMIN( version, 2u );
+	wl_kde3_shell_version = QMIN( version, 3u );
 	wl_kde3_shell = (kde3_shell_v1*)wl_registry_bind( reg, name, &kde3_shell_v1_interface,
 							   wl_kde3_shell_version );
     }
@@ -2585,6 +2644,7 @@ void QWSServer::startup( int )
     if ( getenv( "QT_WAYLAND_DUMP" ) )
 	signal( SIGUSR1, dump_signal );
     wl = new QWlDisplay;
+    wl->hints.setAutoDelete( TRUE );
     wl->display = WL_INTERNAL ? 0 : wl_display_connect( 0 );
     if ( !wl->display && !WL_INTERNAL )
 	qFatal( "Qt/Wayland: cannot connect to the Wayland display (WAYLAND_DISPLAY=%s)",

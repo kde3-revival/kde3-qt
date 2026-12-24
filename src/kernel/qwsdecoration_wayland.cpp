@@ -14,6 +14,7 @@
 **
 ****************************************************************************/
 
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qwsdefaultdecoration_qws.h"
 
 #if defined(QT_WAYLAND) && !defined(QT_NO_QWS_MANAGER)

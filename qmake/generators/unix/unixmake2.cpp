@@ -148,6 +148,9 @@ UnixMakefileGenerator::writeMakeParts(QTextStream &t)
 
     t << "LEX      = " << var("QMAKE_LEX") << endl;
     t << "YACC     = " << var("QMAKE_YACC") << endl;
+    if(!project->isEmpty("WAYLANDCLIENTSOURCES"))
+	t << "WAYLAND_SCANNER = " << (project->isEmpty("QMAKE_WAYLAND_SCANNER") ?
+				      QString("wayland-scanner") : var("QMAKE_WAYLAND_SCANNER")) << endl;
     t << "CFLAGS   = " << var("QMAKE_CFLAGS") << " "
       << varGlue("PRL_EXPORT_DEFINES","-D"," -D","") << " "
       << varGlue("DEFINES","-D"," -D","") << endl;
@@ -806,6 +809,12 @@ UnixMakefileGenerator::writeMakeParts(QTextStream &t)
 	    t << "\t-$(DEL_FILE) " << clean.join(" ") << "\n";
 	    clean_targets += " yaccclean";
 	}
+    }
+
+    if(!project->isEmpty("WAYLANDCLIENTSOURCES")) {
+	t << "waylandclean:" << "\n";
+	t << "\t-$(DEL_FILE) " << varList("WAYLANDCLIENTIMPLS") << " " << varList("WAYLANDCLIENTDECLS") << "\n";
+	clean_targets += " waylandclean";
     }
 
     t << "lexclean:" << "\n";

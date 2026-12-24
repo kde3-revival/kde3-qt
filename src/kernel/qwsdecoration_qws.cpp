@@ -35,6 +35,7 @@
 ** herein.
 **
 **********************************************************************/
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qwsdecoration_qws.h"
 
 #ifndef QT_NO_QWS_MANAGER

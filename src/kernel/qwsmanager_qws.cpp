@@ -35,6 +35,7 @@
 ** herein.
 **
 **********************************************************************/
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qwsmanager_qws.h"
 #include "qcursor.h"
 
@@ -705,6 +706,7 @@ void QWSButton::paint()
 #endif //QT_NO_QWS_MANAGER
 
 #ifdef QT_WAYLAND
-// runtime-platform: moc'ed with the QWS configuration of this file
-#include "qwsmanager_qws.moc"
+// runtime-platform: compiled with the QWS configuration of this file
+// (qmake: a header's moc output included is not linked on its own)
+#include "moc_qwsmanager_qws.cpp"
 #endif

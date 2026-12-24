@@ -21,7 +21,8 @@ SRCS    := $(shell cat $(SRCROOT)/wayland/sources-x11.txt)
 CSRCS   := $(filter %.c,$(SRCS))
 CXXSRCS := $(filter %.cpp,$(SRCS))
 # The Wayland back end: *_wl.cpp and the QWS classes it uses, compiled with
-# the QWS configuration (wayland/qws-config.h) and the protocol headers
+# the QWS configuration (src/kernel/qwsconfig_wl_p.h, their first header) and
+# the protocol headers
 WLSRCS  := $(shell cat $(SRCROOT)/wayland/sources-wl.txt)
 WLOBJS  := $(WLSRCS:%.cpp=$(BUILD)/obj/%.o)
 PROTOS  := xdg-shell xdg-decoration-unstable-v1 cursor-shape-v1 tablet-v2 kde3-shell-v1 \
@@ -34,11 +35,14 @@ WLSCAN  ?= wayland-scanner
 # moc: "input output" pairs; outputs moc_*.cpp are compiled, *.moc are included
 MOCPAIRS := $(shell tr ' ' ':' < $(SRCROOT)/wayland/mocs-x11.txt)
 # QWS classes of the Wayland back end: moc output included by their source
-MOCPAIRS += kernel/qwsmanager_qws.h:qwsmanager_qws.moc
+MOCPAIRS += kernel/qwsmanager_qws.h:moc_qwsmanager_qws.cpp
 mocout    = $(word 2,$(subst :, ,$(1)))
 mocin     = $(word 1,$(subst :, ,$(1)))
 MOCCPP   := $(sort $(foreach p,$(MOCPAIRS),$(if $(filter moc_%,$(call mocout,$(p))),$(BUILD)/moc/$(call mocout,$(p)))))
 MOCINC   := $(sort $(foreach p,$(MOCPAIRS),$(if $(filter %.moc,$(call mocout,$(p))),$(BUILD)/moc/$(call mocout,$(p)))))
+# (included by qwsmanager_qws.cpp, as qmake does for a header's moc output)
+MOCCPP   := $(filter-out $(BUILD)/moc/moc_qwsmanager_qws.cpp,$(MOCCPP))
+MOCINC   += $(BUILD)/moc/moc_qwsmanager_qws.cpp
 MOCOBJS  := $(MOCCPP:$(BUILD)/moc/%.cpp=$(BUILD)/obj/moc/%.o)
 
 DEFS := -D_REENTRANT -DQT_HARFBUZZ -DQT_SHARED -DQT_TABLET_SUPPORT -DQT_NO_DEBUG -DQT_THREAD_SUPPORT \
@@ -67,8 +71,7 @@ $(BUILD)/obj/%.o: $(SRCROOT)/src/%.cpp | $(MOCINC)
 	$(CXX) $(LIBFLAGS) -c $< -o $@
 $(WLOBJS): $(BUILD)/obj/%.o: $(SRCROOT)/src/%.cpp $(PROTO_H) | $(MOCINC)
 	@mkdir -p $(dir $@)
-	$(CXX) $(LIBFLAGS) -DQT_WAYLAND -include $(SRCROOT)/wayland/qws-config.h -I$(SRCROOT)/src/kernel \
-	    -I$(SRCROOT)/include/private -I$(BUILD)/proto -c $< -o $@
+	$(CXX) $(LIBFLAGS) -I$(SRCROOT)/include/private -I$(BUILD)/proto -c $< -o $@
 $(BUILD)/proto/%-client-protocol.h: $(SRCROOT)/wayland/protocols/%.xml
 	@mkdir -p $(dir $@)
 	$(WLSCAN) client-header $< $@

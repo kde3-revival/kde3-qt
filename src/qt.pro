@@ -83,6 +83,7 @@ include($$KERNEL_CPP/qt_compat.pri)
 
 #platforms
 x11:include($$KERNEL_CPP/qt_x11.pri)
+x11:include($$KERNEL_CPP/qt_wayland.pri)
 
 #modules
 include($$KERNEL_CPP/qt_kernel.pri)

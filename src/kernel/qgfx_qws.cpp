@@ -35,6 +35,7 @@
 ** herein.
 **
 **********************************************************************/
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qgfx_qws.h"
 
 #include <stdio.h>

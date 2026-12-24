@@ -36,6 +36,7 @@
 **
 **********************************************************************/
 
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qwsproperty_qws.h"
 
 #ifndef QT_NO_QWS_PROPERTIES

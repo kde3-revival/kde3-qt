@@ -44,6 +44,7 @@
 // QWidgetWlData (wl()).  Only top-levels have surfaces; the children are
 // regions of them, as on QWS.
 
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qcursor.h"
 #include "qapplication.h"
 #include "qapplication_p.h"

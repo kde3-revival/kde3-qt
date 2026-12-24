@@ -26,6 +26,7 @@
 **
 ****************************************************************************/
 
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qwindowsystem_qws.h"
 #include "qwsdisplay_qws.h"
 #include "qwsregionmanager_qws.h"

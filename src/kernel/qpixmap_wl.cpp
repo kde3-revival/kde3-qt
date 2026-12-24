@@ -10,6 +10,7 @@
 **
 ****************************************************************************/
 
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qpixmap.h"
 #include "qbitmap.h"
 #include "qimage.h"

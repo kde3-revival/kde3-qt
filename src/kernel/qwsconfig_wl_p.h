@@ -1,7 +1,9 @@
 /* The QWS configuration of the Wayland back end in the runtime-platform library:
-   prepended (-include) to the *_wl.cpp and QWS sources only (wayland/sources-wl.txt). */
+   the first header of the *_wl.cpp and QWS sources (wayland/sources-wl.txt),
+   before any other: QT_WAYLAND and the QWS features are theirs only. */
 #ifndef QWS_CONFIG_WL_H
 #define QWS_CONFIG_WL_H
+#define QT_WAYLAND
 /* QWS features that make no sense on Wayland */
 #define QT_NO_QWS_MULTIPROCESS
 #define QT_NO_QWS_CURSOR

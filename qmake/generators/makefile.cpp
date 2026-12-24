@@ -521,6 +521,22 @@ MakefileGenerator::generateDependencies(QPtrList<MakefileDependDir> &dirs, const
 			    }
 			}
 		    }
+		    { //is it a wayland-scanner header (WAYLANDCLIENTSOURCES)?
+			QString rhs = "-client-protocol" + Option::h_ext.first();
+			QString name = inc.section(Option::dir_sep, -1);
+			if(name.endsWith(rhs)) {
+			    QString xml = name.left(name.length() - rhs.length()) + ".xml";
+			    QStringList wl = project->variables()["WAYLANDCLIENTSOURCES"];
+			    for(QStringList::Iterator it = wl.begin(); it != wl.end(); ++it) {
+				if((*it).section(Option::dir_sep, -1) == xml) {
+				    fqn = waylandDir() + name;
+				    from_source_dir = FALSE; //generated in the output_dir
+				    fqn = fileFixify(fqn, QDir::currentDirPath(), Option::output_dir);
+				    goto cache_fqn;
+				}
+			    }
+			}
+		    }
 		    { //is it from a .y?
 			QString rhs = Option::yacc_mod + Option::h_ext.first();
 			if(inc.endsWith(rhs)) {
@@ -720,6 +736,7 @@ MakefileGenerator::init()
 
     QMap<QString, QStringList> &v = project->variables();
     QString paths[] = { QString("SOURCES"), QString("FORMS"), QString("YACCSOURCES"), QString("INCLUDEPATH"),
+			QString("WAYLANDCLIENTSOURCES"),
 			QString("HEADERS"), QString("HEADERS_ORIG"), QString("LEXSOURCES"),
 			QString("QMAKE_INTERNAL_INCLUDED_FILES"),
 			QString("PRECOMPILED_HEADER"), QString::null };
@@ -1081,6 +1098,29 @@ MakefileGenerator::init()
 	    yaccdeps.clear();
 	}
 	v["OBJECTS"] += (v["YACCOBJECTS"] = createObjectList("YACCIMPLS"));
+    }
+    //wayland protocols: wayland-scanner's client header and code of each
+    {
+	QStringList &decls = v["WAYLANDCLIENTDECLS"], &impls = v["WAYLANDCLIENTIMPLS"];
+	QStringList &l = v["WAYLANDCLIENTSOURCES"];
+	if(!l.isEmpty()) {
+	    QString dir = waylandDir();
+	    QStringList &includepath = v["INCLUDEPATH"];
+	    QString incdir = dir.isEmpty() ? QString(".") : dir.left(dir.length() - Option::dir_sep.length());
+	    if(includepath.findIndex(incdir) == -1)
+		includepath.append(incdir);
+	    for(QStringList::Iterator it = l.begin(); it != l.end(); ++it) {
+		QFileInfo fi((*it));
+		QString impl = dir + fi.baseName(TRUE) + "-protocol.c";
+		logicWarn(impl, "SOURCES");
+		QString decl = dir + fi.baseName(TRUE) + "-client-protocol" + Option::h_ext.first();
+		logicWarn(decl, "HEADERS");
+		decls.append(decl);
+		impls.append(impl);
+		v["SOURCES"].append(impl);
+	    }
+	    v["OBJECTS"] += (v["WAYLANDCLIENTOBJECTS"] = createObjectList("WAYLANDCLIENTIMPLS"));
+	}
     }
 
     //UI files
@@ -1749,6 +1789,42 @@ MakefileGenerator::writeYaccSrc(QTextStream &t, const QString &src)
     }
 }
 
+// where the wayland-scanner output goes: WAYLAND_DIR, else the output dir
+// ("" or a path ending with the separator)
+QString
+MakefileGenerator::waylandDir() const
+{
+    QString dir = project->first("WAYLAND_DIR");
+    if(dir.isEmpty())
+	return QString::null;
+    dir = Option::fixPathToTargetOS(dir, FALSE);
+    if(!dir.endsWith(Option::dir_sep))
+	dir += Option::dir_sep;
+    return dir;
+}
+
+/* WAYLANDCLIENTSOURCES: the protocols (XML) a client speaks; for each one
+   wayland-scanner writes NAME-client-protocol.h and NAME-protocol.c (its
+   interfaces, hidden: WL_PRIVATE) in WAYLAND_DIR, which is in INCLUDEPATH.
+   The .c is compiled and linked as a source; a source including the header
+   depends on it.  QMAKE_WAYLAND_SCANNER: the program (wayland-scanner). */
+void
+MakefileGenerator::writeWaylandSrc(QTextStream &t, const QString &src)
+{
+    QStringList &l = project->variables()[src];
+    QString dir = waylandDir();
+    for(QStringList::Iterator it = l.begin(); it != l.end(); ++it) {
+	QFileInfo fi((*it));
+	QString impl = dir + fi.baseName(TRUE) + "-protocol.c";
+	QString decl = dir + fi.baseName(TRUE) + "-client-protocol" + Option::h_ext.first();
+	QString mkdir = dir.isEmpty() ? QString::null : mkdir_p_asstring(dir.left(dir.length() - Option::dir_sep.length())) + "\n\t";
+	t << decl << ": " << (*it) << "\n\t" << mkdir
+	  << "$(WAYLAND_SCANNER) client-header " << (*it) << " " << decl << endl << endl;
+	t << impl << ": " << (*it) << "\n\t" << mkdir
+	  << "$(WAYLAND_SCANNER) private-code " << (*it) << " " << impl << endl << endl;
+    }
+}
+
 void
 MakefileGenerator::writeLexSrc(QTextStream &t, const QString &src)
 {
@@ -2061,6 +2137,7 @@ MakefileGenerator::writeMakefile(QTextStream &t)
     writeMocSrc(t, "SOURCES");
     writeMocSrc(t, "UICDECLS");
     writeYaccSrc(t, "YACCSOURCES");
+    writeWaylandSrc(t, "WAYLANDCLIENTSOURCES");
     writeLexSrc(t, "LEXSOURCES");
     writeImageObj(t, "IMAGEOBJECTS");
     writeImageSrc(t, "QMAKE_IMAGE_COLLECTION");

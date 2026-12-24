@@ -13,6 +13,7 @@
 **
 ****************************************************************************/
 
+#include "qwsconfig_wl_p.h" // first: the QWS configuration of the Wayland back end
 #include "qplatformdefs.h"
 #include "qapplication.h"
 #include "private/qapplication_p.h"

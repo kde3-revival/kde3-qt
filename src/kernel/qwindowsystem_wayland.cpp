@@ -139,7 +139,8 @@ struct QWlHints {
     uint states, mask;          // the states set (or cleared) in mask
     int strut[12];              // _NET_WM_STRUT_PARTIAL (kde3-shell version 4)
     bool has_strut;
-    QWlHints() : type( -1 ), states( 0 ), mask( 0 ), has_strut( FALSE ) { memset( strut, 0, sizeof(strut) ); }
+    bool tray;                  // a system tray icon (KWin::setSystemTrayWindowFor())
+    QWlHints() : type( -1 ), states( 0 ), mask( 0 ), has_strut( FALSE ), tray( FALSE ) { memset( strut, 0, sizeof(strut) ); }
 };
 
 // One wl_output: all are bound, each is a screen of QDesktopWidget, at its
@@ -609,6 +610,26 @@ void qt_wl_set_window_hints( WId wid, int type, uint states, uint mask )
     }
 }
 
+// kdelibs (KWin::setSystemTrayWindowFor() of a window of ours): a system
+// tray icon.  Wayland has no system tray (XEmbed) yet: the window is never
+// shown, rather than as a window of its own.
+static void unmap_window( QWlWindow *win );
+
+void qt_wl_set_window_tray( WId wid )
+{
+    if ( !wl )
+	return;
+    QWlHints *h = wl->hints.find( (int)wid );
+    if ( !h ) {
+	h = new QWlHints;
+	wl->hints.insert( (int)wid, h );
+    }
+    h->tray = TRUE;
+    QWlWindow *win = find_window( (int)wid, FALSE );
+    if ( win && win->mapped )
+	unmap_window( win );
+}
+
 // kdelibs (KWin::setStrut(), KWin::setExtendedStrut() of a window of ours,
 // kicker's panels): left, right, top, bottom: width, start, end each
 void qt_wl_set_window_strut( WId wid, const int *strut )
@@ -642,6 +663,10 @@ static void k3_describe( QWlWindow *win, QWidget *w )
     else if ( w->testWFlags( Qt::WStyle_Tool ) )
 	type = KDE3_TOPLEVEL_V1_WINDOW_TYPE_UTILITY;
     uint states = 0;
+    // a popup without a window to be placed in (X11: override-redirect):
+    // no taskbar button, no pager
+    if ( w->testWFlags( Qt::WType_Popup ) || w->testWFlags( Qt::WX11BypassWM ) )
+	states |= KDE3_TOPLEVEL_V1_STATE_SKIP_TASKBAR | KDE3_TOPLEVEL_V1_STATE_SKIP_PAGER;
     if ( w->testWFlags( Qt::WStyle_StaysOnTop ) )
 	states |= KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE;
     if ( w->testWFlags( Qt::WShowModal ) )
@@ -735,13 +760,22 @@ void qt_wl_update_size_limits( QWidget *tlw )
     }
 }
 
+// Placed in another window, without a frame (xdg_popup): a popup menu, a
+// frameless tool window, and in a client what X11 shows override-redirect
+// (WX11BypassWM: tool tips, kicker's KickerTip, which have no other flag;
+// the compositor's own such windows, KWin's TabBox, are its top-levels)
+static bool is_popup( QWidget *w )
+{
+    return w && ( w->testWFlags( Qt::WType_Popup ) || ( !WL_INTERNAL && w->testWFlags( Qt::WX11BypassWM ) ) ||
+		  ( w->testWFlags( Qt::WStyle_Tool ) &&
+		    !w->testWFlags( Qt::WStyle_NormalBorder ) &&
+		    !w->testWFlags( Qt::WStyle_DialogBorder ) ) );
+}
+
 static void map_window( QWlWindow *win, QWidget *w )
 {
     if ( WL_INTERNAL ) {
-	bool popup = w && ( w->testWFlags( Qt::WType_Popup ) ||
-			    ( w->testWFlags( Qt::WStyle_Tool ) &&
-			      !w->testWFlags( Qt::WStyle_NormalBorder ) &&
-			      !w->testWFlags( Qt::WStyle_DialogBorder ) ) );
+	bool popup = is_popup( w );
 	QWlWindow *parent = popup ? popup_parent( w ) : 0;
 	if ( !parent && w && w->parentWidget() )
 	    parent = find_window( w->parentWidget()->topLevelWidget()->winId(), FALSE );
@@ -757,14 +791,17 @@ static void map_window( QWlWindow *win, QWidget *w )
 		   win->rect.x(), win->rect.y(), win->mw, win->mh );
 	return;
     }
+    if ( QWlHints *h = wl->hints.find( win->id ) ) {
+	if ( h->tray ) {
+	    WLDBG( "tray icon %d: not shown (no system tray)", win->id );
+	    return;
+	}
+    }
     win->surface = wl_compositor_create_surface( wl->compositor );
     wl_surface_set_user_data( win->surface, win );
     win->xsurface = xdg_wm_base_get_xdg_surface( wl->wmbase, win->surface );
     xdg_surface_add_listener( win->xsurface, &xsurface_listener, win );
-    bool popup = w && ( w->testWFlags( Qt::WType_Popup ) ||
-			( w->testWFlags( Qt::WStyle_Tool ) &&
-			  !w->testWFlags( Qt::WStyle_NormalBorder ) &&
-			  !w->testWFlags( Qt::WStyle_DialogBorder ) ) );
+    bool popup = is_popup( w );
     QWlWindow *parent = popup ? popup_parent( w ) : 0;
     if ( popup && parent ) {
 	win->popup = TRUE;
@@ -816,9 +853,15 @@ static void map_window( QWlWindow *win, QWidget *w )
 	}
 	if ( wl->decomgr ) {
 	    // we draw the frame (QWSManager): ask for client side; KWin
-	    // (kde3-shell) draws its own decorations: server side
+	    // (kde3-shell) draws its own decorations: server side, except for
+	    // a window without a frame (X11: _MOTIF_WM_HINTS without
+	    // decorations, which KWin honours), a popup among them
+	    bool frameless = w && ( w->testWFlags( Qt::WType_Popup ) || w->testWFlags( Qt::WX11BypassWM ) ||
+				    ( w->testWFlags( Qt::WStyle_Customize ) &&
+				      !w->testWFlags( Qt::WStyle_NormalBorder ) &&
+				      !w->testWFlags( Qt::WStyle_DialogBorder ) ) );
 	    win->deco = zxdg_decoration_manager_v1_get_toplevel_decoration( wl->decomgr, win->toplevel );
-	    zxdg_toplevel_decoration_v1_set_mode( win->deco, wl_kde3_shell
+	    zxdg_toplevel_decoration_v1_set_mode( win->deco, wl_kde3_shell && !frameless
 		? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE );
 	}
 	WLDBG( "map toplevel %d %dx%d", win->id, win->mw, win->mh );

@@ -18,6 +18,7 @@ Makefile
 *.o
 .obj/
 .moc/
+.wayland/
 .ui/
 qmake_image_collection.cpp
 

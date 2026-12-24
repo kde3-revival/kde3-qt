@@ -647,6 +647,11 @@ void QColor::setSystemNamedColor( const QString& name )
 #endif
 	// set color to invalid
 	*this = QColor();
+    } else if ( !QPaintDevice::x11AppDisplay() ) {
+	// Wayland: no X server to ask; the built-in table above is X's
+	// rgb.txt, so only X's other syntaxes (rgb:, rgbi:, CIE...) and
+	// wrong names end here, and those are invalid
+	*this = QColor();
     } else {
 	XColor col, hw_col;
 	if ( XLookupColor(QPaintDevice::x11AppDisplay(),

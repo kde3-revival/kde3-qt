@@ -134,7 +134,9 @@ struct QWlWindow {
 struct QWlHints {
     int type;                   // kde3_toplevel_v1 window_type, -1: Qt's own
     uint states, mask;          // the states set (or cleared) in mask
-    QWlHints() : type( -1 ), states( 0 ), mask( 0 ) {}
+    int strut[12];              // _NET_WM_STRUT_PARTIAL (kde3-shell version 4)
+    bool has_strut;
+    QWlHints() : type( -1 ), states( 0 ), mask( 0 ), has_strut( FALSE ) { memset( strut, 0, sizeof(strut) ); }
 };
 
 struct QWlDisplay {
@@ -587,6 +589,28 @@ void qt_wl_set_window_hints( WId wid, int type, uint states, uint mask )
     }
 }
 
+// kdelibs (KWin::setStrut(), KWin::setExtendedStrut() of a window of ours,
+// kicker's panels): left, right, top, bottom: width, start, end each
+void qt_wl_set_window_strut( WId wid, const int *strut )
+{
+    if ( !wl )
+	return;
+    QWlHints *h = wl->hints.find( (int)wid );
+    if ( !h ) {
+	h = new QWlHints;
+	wl->hints.insert( (int)wid, h );
+    }
+    memcpy( h->strut, strut, sizeof(h->strut) );
+    h->has_strut = TRUE;
+    QWlWindow *win = find_window( (int)wid, FALSE );
+    if ( win && win->k3
+	 && wl_proxy_get_version( (wl_proxy*)win->k3 ) >= KDE3_TOPLEVEL_V1_SET_STRUT_SINCE_VERSION ) {
+	kde3_toplevel_v1_set_strut( win->k3, strut[0], strut[1], strut[2], strut[3], strut[4], strut[5],
+				    strut[6], strut[7], strut[8], strut[9], strut[10], strut[11] );
+	wl_display_flush( wl->display );
+    }
+}
+
 // what X11 says through _NET_WM_WINDOW_TYPE and _NET_WM_STATE
 static void k3_describe( QWlWindow *win, QWidget *w )
 {
@@ -609,6 +633,12 @@ static void k3_describe( QWlWindow *win, QWidget *w )
     }
     kde3_toplevel_v1_set_window_type( win->k3, type );
     kde3_toplevel_v1_set_states( win->k3, states );
+    QWlHints *h = wl->hints.find( win->id );
+    if ( h && h->has_strut
+	 && wl_proxy_get_version( (wl_proxy*)win->k3 ) >= KDE3_TOPLEVEL_V1_SET_STRUT_SINCE_VERSION )
+	kde3_toplevel_v1_set_strut( win->k3, h->strut[0], h->strut[1], h->strut[2], h->strut[3],
+				    h->strut[4], h->strut[5], h->strut[6], h->strut[7], h->strut[8],
+				    h->strut[9], h->strut[10], h->strut[11] );
     // a position the application chose (or had before it was hidden)
     if ( w->hasUserPosition_wl() ) {
 	QRect f = w->frameGeometry();
@@ -2583,7 +2613,7 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
 	      !getenv( "QT_WAYLAND_NO_CURSOR_SHAPE" ) )
 	wl->cursormgr = (wp_cursor_shape_manager_v1*)wl_registry_bind( reg, name, &wp_cursor_shape_manager_v1_interface, 1 );
     else if ( !strcmp( iface, kde3_shell_v1_interface.name ) ) {
-	wl_kde3_shell_version = QMIN( version, 3u );
+	wl_kde3_shell_version = QMIN( version, 4u );
 	wl_kde3_shell = (kde3_shell_v1*)wl_registry_bind( reg, name, &kde3_shell_v1_interface,
 							   wl_kde3_shell_version );
     }

@@ -1337,7 +1337,30 @@ void QWidget::erase_wl( const QRegion& reg )
     clearWFlags( WPaintUnclipped );
     QPainter p(this);
     p.setClipRegion( reg );
-    if ( extra && extra->bg_pix ) {
+    // X11ParentRelative (X's ParentRelative window background): the
+    // background of the first ancestor with its own, at our place in it
+    const QWidget *bg = this;
+    QPoint pos( 0, 0 );
+    while ( bg->backgroundMode() == X11ParentRelative && !bg->isTopLevel()
+	    && bg->parentWidget() ) {
+	pos += bg->pos();
+	bg = bg->parentWidget();
+    }
+    if ( bg != this ) {
+	const QPixmap *pm = bg->extra ? bg->extra->bg_pix : 0;
+	if ( pm && !pm->isNull() ) {
+	    QPoint offset = bg->backgroundOffset() + pos;
+	    int xoff = offset.x() % pm->width();
+	    int yoff = offset.y() % pm->height();
+	    if ( xoff < 0 )
+		xoff += pm->width();
+	    if ( yoff < 0 )
+		yoff += pm->height();
+	    p.drawTiledPixmap( rect(), *pm, QPoint( xoff, yoff ) );
+	} else if ( !pm ) {
+	    p.fillRect( rect(), bg->bg_col );
+	}
+    } else if ( extra && extra->bg_pix ) {
 	if ( !extra->bg_pix->isNull() ) {
 	    QPoint offset = backgroundOffset();
 	    int xoff = offset.x();

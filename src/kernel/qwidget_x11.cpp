@@ -1073,6 +1073,8 @@ void QWidget::setBackgroundEmpty()
 
 void QWidget::setBackgroundX11Relative()
 {
+    // Wayland: erase_wl() paints the parent's background
+    QT_WL_DISPATCH( return );
     XSetWindowBackgroundPixmap( x11Display(), winId(), ParentRelative );
 }
 

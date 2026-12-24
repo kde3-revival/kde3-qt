@@ -89,14 +89,30 @@ void qt_clipboard_lost( int mode )
     qt_clipboard_changed( mode );
 }
 
+// What data() gives while there is nothing: X11's QClipboardWatcher is
+// never NULL either, and applications call provides() on it unchecked
+class QWlEmptyMimeSource : public QMimeSource
+{
+public:
+    const char *format( int ) const { return 0; }
+    QByteArray encodedData( const char * ) const { return QByteArray(); }
+};
+
+static QMimeSource *wl_empty_source()
+{
+    static QWlEmptyMimeSource *empty = 0;
+    if ( !empty )
+	empty = new QWlEmptyMimeSource;
+    return empty;
+}
+
 QMimeSource *QClipboard::data_wl( Mode mode ) const
 {
     if ( mode == Selection && !qt_wl_has_primary() )
-	return 0;
+	return wl_empty_source();
     int i = wl_index( mode );
-    if ( !qt_wl_clipboard_owned( i ) )
-	return qt_wl_clipboard_offer( i );
-    return wl_source[i];
+    QMimeSource *src = qt_wl_clipboard_owned( i ) ? wl_source[i] : qt_wl_clipboard_offer( i );
+    return src ? src : wl_empty_source();
 }
 
 void QClipboard::setData_wl( QMimeSource *src, Mode mode )

@@ -364,17 +364,34 @@ static void toplevel_configure( void *data, xdg_toplevel *, int32_t w, int32_t h
     }
 }
 
-class QWlCloser : public QObject
+// Work done once outside the Wayland listeners (they must not re-enter
+// the display), from the event loop.  The timer is a 0 ms one, which
+// fires again in any event loop the work runs: close() asking "Really
+// Quit?" (Konsole) ran this twice, the inner run deleted the object and
+// the outer one crashed on it.  So the timer goes before the work.
+class QWlOnce : public QObject
 {
 public:
-    QWlCloser( int i ) : id( i ) { startTimer( 0 ); }
+    QWlOnce() { startTimer( 0 ); }
+protected:
+    virtual void run() = 0;
+    void timerEvent( QTimerEvent * ) {
+	killTimers();
+	run();
+	delete this;
+    }
+};
+
+class QWlCloser : public QWlOnce
+{
+public:
+    QWlCloser( int i ) : id( i ) {}
     int id;
 protected:
-    void timerEvent( QTimerEvent * ) {
+    void run() {
 	QWidget *w = QWidget::find( (WId)id );
 	if ( w )
 	    w->close();
-	delete this;
     }
 };
 
@@ -390,20 +407,19 @@ static const xdg_toplevel_listener toplevel_listener = {
 
 static bool wl_internal_move = FALSE;
 
-class QWlMover : public QObject
+class QWlMover : public QWlOnce
 {
 public:
-    QWlMover( int i, const QPoint &d ) : id( i ), delta( d ) { startTimer( 0 ); }
+    QWlMover( int i, const QPoint &d ) : id( i ), delta( d ) {}
     int id; QPoint delta;
 protected:
-    void timerEvent( QTimerEvent * ) {
+    void run() {
 	QWidget *w = QWidget::find( (WId)id );
 	if ( w && w->isVisible() ) {
 	    wl_internal_move = TRUE;
 	    w->move( w->pos() + delta );
 	    wl_internal_move = FALSE;
 	}
-	delete this;
     }
 };
 
@@ -543,17 +559,16 @@ bool qt_wl_server_decorations()
 bool qt_wl_compositor_move = FALSE;
 
 // kde3_toplevel_v1.geometry: Qt follows the compositor, outside the listener
-class QWlFrameFollow : public QObject
+class QWlFrameFollow : public QWlOnce
 {
 public:
     QWlFrameFollow( int i, int x, int y, int l, int t, int r, int b )
-	: id( i ), gx( x ), gy( y ), fl( l ), ft( t ), fr( r ), fb( b ) { startTimer( 0 ); }
+	: id( i ), gx( x ), gy( y ), fl( l ), ft( t ), fr( r ), fb( b ) {}
 protected:
-    void timerEvent( QTimerEvent * ) {
+    void run() {
 	QWidget *w = QWidget::find( (WId)id );
 	if ( w && w->isTopLevel() )
 	    w->setFrameFromCompositor_wl( gx, gy, fl, ft, fr, fb );
-	delete this;
     }
 private:
     int id, gx, gy, fl, ft, fr, fb;
@@ -1531,14 +1546,13 @@ static void pointer_button( void *, wl_pointer *, uint32_t serial, uint32_t,
     send_mouse( wl->ptrwin );
 }
 
-// Run a function outside the Wayland listeners (they must not re-enter
-// the display), from the event loop
-class QWlDeferred : public QObject
+// Run a function outside the Wayland listeners, from the event loop
+class QWlDeferred : public QWlOnce
 {
 public:
-    QWlDeferred( void (*f)() ) : fn( f ) { startTimer( 0 ); }
+    QWlDeferred( void (*f)() ) : fn( f ) {}
 protected:
-    void timerEvent( QTimerEvent * ) { fn(); delete this; }
+    void run() { fn(); }
 private:
     void (*fn)();
 };
@@ -1560,14 +1574,14 @@ extern bool qt_wl_wheel( QWidget *, const QPoint &, int, int, int );   // qappli
 
 // QWS has no wheel event: a QWheelEvent goes to the widget under the
 // pointer directly (outside the listener), as on X11
-class QWlWheel : public QObject
+class QWlWheel : public QWlOnce
 {
 public:
     QWlWheel( int i, const QPoint &g, int d, int s, Qt::Orientation o )
-	: id( i ), gp( g ), delta( d ), state( s ), orient( o ) { startTimer( 0 ); }
+	: id( i ), gp( g ), delta( d ), state( s ), orient( o ) {}
     int id; QPoint gp; int delta, state; Qt::Orientation orient;
 protected:
-    void timerEvent( QTimerEvent * ) {
+    void run() {
 	QWidget *tlw = QWidget::find( (WId)id );
 	QWidget *modal = QApplication::activeModalWidget();
 	QWidget *popup = QApplication::activePopupWidget();
@@ -1579,7 +1593,6 @@ protected:
 	if ( !w ) w = tlw;
 	bool taken = w && qt_wl_wheel( w, gp, delta, state, orient );
 	WLDBG( "wheel to %s: %s", w ? w->className() : "-", taken ? "taken" : "ignored" );
-	delete this;
     }
 };
 

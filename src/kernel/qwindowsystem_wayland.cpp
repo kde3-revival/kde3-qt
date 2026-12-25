@@ -1789,15 +1789,19 @@ static void send_key( uint32_t key, bool press, bool repeat )
 	}
     }
     if ( unicode > 0xffff ) unicode = 0;      // QWS key events carry UCS-2
+    // Ctrl+D: the text is the control code xkb gives (0x04, as X11's
+    // XLookupString: a terminal sends it), the key Qt::Key_D from the
+    // key's own character (shortcuts)
+    uint keychar = unicode;
     if ( (wl->mods & Qt::ControlButton) && unicode < 0x20 ) {
-	// Ctrl+letter: Qt wants the letter (shortcuts), xkb gives the control code
-	xkb_keysym_t ls = xkb_keysym_to_lower( sym );
-	if ( ls >= 'a' && ls <= 'z' ) unicode = ls;
+	uint u = xkb_keysym_to_utf32( sym );
+	if ( u >= 0x20 && u < 0xffff )
+	    keychar = u;
     }
     QWSKeyEvent event;
     event.simpleData.window = wl->keywin->id;
     event.simpleData.unicode = (ushort)unicode;
-    event.simpleData.keycode = (ushort)qt_key_for( sym, unicode );
+    event.simpleData.keycode = (ushort)qt_key_for( sym, keychar );
     event.simpleData.modifiers = wl->mods;
     event.simpleData.is_press = press;
     event.simpleData.is_auto_repeat = repeat;

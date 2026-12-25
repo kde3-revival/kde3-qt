@@ -17,6 +17,8 @@
 #include "qpaintdevicemetrics.h"
 #include "qwmatrix.h"
 #include "qapplication.h"
+#include "qdesktopwidget.h"
+#include "qwidget.h"
 #include "qgfx_qws.h"
 #include "qpaintdevice_wl_p.h"
 
@@ -300,10 +302,35 @@ bool QPixmap::convertFromImage_wl( const QImage &img, int conversion_flags )
 }
 
 // TODO (runtime-platform step 6): from the backing store of the window
-QPixmap QPixmap::grabWindow_wl( WId, int, int, int, int )
+extern QImage qt_wl_grab_screen( const QRect &r );
+
+/*
+  The screen (the desktop window, or the root window's id as X11 programs
+  pass it): the outputs' pixels through the compositor (ext-image-copy-
+  capture-v1), in QDesktopWidget's coordinates as X11's root window.  Other
+  windows are the compositor's to show: of one of ours its contents
+  (grabWidget()), else nothing.
+*/
+QPixmap QPixmap::grabWindow_wl( WId window, int x, int y, int w, int h )
 {
-    qWarning( "QPixmap::grabWindow: not supported on Wayland yet" );
-    return QPixmap();
+    QWidget *desktop = QApplication::desktop();
+    QWidget *own = window ? QWidget::find( window ) : 0;
+    if ( own && own != desktop ) {
+	if ( w < 0 ) w = own->width() - x;
+	if ( h < 0 ) h = own->height() - y;
+	return grabWidget( own, x, y, w, h );
+    }
+    QRect all = desktop->geometry();
+    if ( w < 0 ) w = all.width() - x;
+    if ( h < 0 ) h = all.height() - y;
+    QImage img = qt_wl_grab_screen( QRect( all.x() + x, all.y() + y, w, h ) );
+    if ( img.isNull() ) {
+	qWarning( "QPixmap::grabWindow: the compositor gives no screenshot (ext-image-copy-capture-v1)" );
+	return QPixmap();
+    }
+    QPixmap pm;
+    pm.convertFromImage( img );
+    return pm;
 }
 
 QPixmap QPixmap::xForm_wl( const QWMatrix &matrix ) const

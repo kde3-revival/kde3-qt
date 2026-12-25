@@ -32,4 +32,6 @@ WL_PROTOCOLS = $$QT_SOURCE_TREE/wayland/protocols
 WAYLANDCLIENTSOURCES += $$WL_PROTOCOLS/xdg-shell.xml $$WL_PROTOCOLS/xdg-decoration-unstable-v1.xml \
 			$$WL_PROTOCOLS/cursor-shape-v1.xml $$WL_PROTOCOLS/tablet-v2.xml \
 			$$WL_PROTOCOLS/kde3-shell-v1.xml $$WL_PROTOCOLS/primary-selection-unstable-v1.xml \
-			$$WL_PROTOCOLS/xdg-activation-v1.xml $$WL_PROTOCOLS/xdg-output-unstable-v1.xml
+			$$WL_PROTOCOLS/xdg-activation-v1.xml $$WL_PROTOCOLS/xdg-output-unstable-v1.xml \
+			$$WL_PROTOCOLS/ext-image-capture-source-v1.xml $$WL_PROTOCOLS/ext-image-copy-capture-v1.xml \
+			$$WL_PROTOCOLS/ext-foreign-toplevel-list-v1.xml

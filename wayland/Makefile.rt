@@ -26,7 +26,9 @@ CXXSRCS := $(filter %.cpp,$(SRCS))
 WLSRCS  := $(shell cat $(SRCROOT)/wayland/sources-wl.txt)
 WLOBJS  := $(WLSRCS:%.cpp=$(BUILD)/obj/%.o)
 PROTOS  := xdg-shell xdg-decoration-unstable-v1 cursor-shape-v1 tablet-v2 kde3-shell-v1 \
-           primary-selection-unstable-v1 xdg-activation-v1 xdg-output-unstable-v1
+           primary-selection-unstable-v1 xdg-activation-v1 xdg-output-unstable-v1 \
+           ext-image-capture-source-v1 ext-image-copy-capture-v1 \
+           ext-foreign-toplevel-list-v1
 PROTO_H := $(PROTOS:%=$(BUILD)/proto/%-client-protocol.h)
 PROTO_O := $(PROTOS:%=$(BUILD)/obj/proto/%-protocol.o)
 OBJS    := $(CXXSRCS:%.cpp=$(BUILD)/obj/%.o) $(CSRCS:%.c=$(BUILD)/obj/%.o) $(WLOBJS) $(PROTO_O)

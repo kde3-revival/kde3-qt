@@ -46,6 +46,7 @@
 #include "qevent.h"
 #include "qimage.h"
 #include "qmime.h"
+#include "qdatetime.h"
 #include "qstrlist.h"
 #include "qplatform_p.h"
 #include <signal.h>
@@ -60,6 +61,8 @@
 #include "primary-selection-unstable-v1-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
+#include "ext-image-capture-source-v1-client-protocol.h"
+#include "ext-image-copy-capture-v1-client-protocol.h"
 #include "kde3-shell-v1-client-protocol.h"
 
 #include <sys/mman.h>
@@ -172,6 +175,8 @@ struct QWlDisplay {
     int out_w, out_h, out_scale;    // the layout's size (from 0, 0)
     QPtrList<QWlOutput> outputs;
     zxdg_output_manager_v1 *xoutmgr;
+    ext_output_image_capture_source_manager_v1 *capsrcmgr;  // screenshots
+    ext_image_copy_capture_manager_v1 *capmgr;
     QValueList<QRect> screens;  // the layout: QDesktopWidget's screens
     bool layout_dirty;          // an output changed: see apply_outputs()
     bool layout_ready;          // after startup: changes are announced
@@ -2850,6 +2855,174 @@ QSize qt_wl_layout_size()
     return wl ? QSize( wl->out_w, wl->out_h ) : QSize( 1920, 1080 );
 }
 
+/*
+  Screenshots: QPixmap::grabWindow() of the screen (the desktop window) on
+  Wayland, through ext-image-copy-capture-v1: each output a session, a
+  frame into a wl_shm buffer, the outputs put together at their places in
+  the layout.  The objects live on an event queue of their own: waiting
+  for the frame dispatches nothing of the application's (no input, no
+  configure in the middle of a paint).
+*/
+struct QWlCapture {
+    int w, h;                   // the buffer the compositor wants
+    int fmt;                    // a wl_shm format we read (-1: none yet)
+    bool done, stopped, ready, failed;
+};
+
+static void cap_buffer_size( void *d, ext_image_copy_capture_session_v1 *, uint32_t w, uint32_t h )
+{
+    QWlCapture *c = (QWlCapture*)d;
+    c->w = w; c->h = h;
+}
+static void cap_shm_format( void *d, ext_image_copy_capture_session_v1 *, uint32_t f )
+{
+    QWlCapture *c = (QWlCapture*)d;
+    if ( f == WL_SHM_FORMAT_XRGB8888 || ( f == WL_SHM_FORMAT_ARGB8888 && c->fmt < 0 ) )
+	c->fmt = f;
+}
+static void cap_dmabuf_device( void *, ext_image_copy_capture_session_v1 *, wl_array * ) {}
+static void cap_dmabuf_format( void *, ext_image_copy_capture_session_v1 *, uint32_t, wl_array * ) {}
+static void cap_done( void *d, ext_image_copy_capture_session_v1 * ) { ((QWlCapture*)d)->done = TRUE; }
+static void cap_stopped( void *d, ext_image_copy_capture_session_v1 * ) { ((QWlCapture*)d)->stopped = TRUE; }
+static const ext_image_copy_capture_session_v1_listener cap_session_listener = {
+    cap_buffer_size, cap_shm_format, cap_dmabuf_device, cap_dmabuf_format, cap_done, cap_stopped
+};
+static void cap_transform( void *, ext_image_copy_capture_frame_v1 *, uint32_t ) {}
+static void cap_damage( void *, ext_image_copy_capture_frame_v1 *, int32_t, int32_t, int32_t, int32_t ) {}
+static void cap_time( void *, ext_image_copy_capture_frame_v1 *, uint32_t, uint32_t, uint32_t ) {}
+static void cap_ready( void *d, ext_image_copy_capture_frame_v1 * ) { ((QWlCapture*)d)->ready = TRUE; }
+static void cap_failed( void *d, ext_image_copy_capture_frame_v1 *, uint32_t ) { ((QWlCapture*)d)->failed = TRUE; }
+static const ext_image_copy_capture_frame_v1_listener cap_frame_listener = {
+    cap_transform, cap_damage, cap_time, cap_ready, cap_failed
+};
+
+// dispatches the queue until *flag (or something ends it); FALSE after
+// 3 s without an answer
+static bool cap_wait( wl_event_queue *q, const bool *flag, const bool *end1, const bool *end2 )
+{
+    QTime t;
+    t.start();
+    while ( !*flag && !*end1 && !( end2 && *end2 ) ) {
+	if ( wl_display_dispatch_queue_pending( wl->display, q ) < 0 )
+	    return FALSE;
+	if ( *flag || *end1 || ( end2 && *end2 ) )
+	    break;
+	while ( wl_display_prepare_read_queue( wl->display, q ) != 0 )
+	    wl_display_dispatch_queue_pending( wl->display, q );
+	wl_display_flush( wl->display );
+	int left = 3000 - t.elapsed();
+	if ( left <= 0 ) {
+	    wl_display_cancel_read( wl->display );
+	    return FALSE;
+	}
+	pollfd p;
+	p.fd = wl_display_get_fd( wl->display );
+	p.events = POLLIN;
+	if ( poll( &p, 1, left ) <= 0 ) {
+	    wl_display_cancel_read( wl->display );
+	    continue;
+	}
+	if ( wl_display_read_events( wl->display ) < 0 )
+	    return FALSE;
+    }
+    return *flag;
+}
+
+// one output as an image (its buffer's pixels), or a null image
+static QImage capture_output( QWlOutput *o )
+{
+    QImage img;
+    wl_event_queue *q = wl_display_create_queue( wl->display );
+    ext_output_image_capture_source_manager_v1 *srcmgr =
+	(ext_output_image_capture_source_manager_v1*)wl_proxy_create_wrapper( wl->capsrcmgr );
+    ext_image_copy_capture_manager_v1 *capmgr =
+	(ext_image_copy_capture_manager_v1*)wl_proxy_create_wrapper( wl->capmgr );
+    wl_shm *shm = (wl_shm*)wl_proxy_create_wrapper( wl->shm );
+    wl_proxy_set_queue( (wl_proxy*)srcmgr, q );
+    wl_proxy_set_queue( (wl_proxy*)capmgr, q );
+    wl_proxy_set_queue( (wl_proxy*)shm, q );
+    ext_image_capture_source_v1 *src =
+	ext_output_image_capture_source_manager_v1_create_source( srcmgr, o->output );
+    ext_image_copy_capture_session_v1 *session =
+	ext_image_copy_capture_manager_v1_create_session( capmgr, src, 0 );
+    QWlCapture c;
+    c.w = c.h = 0; c.fmt = -1;
+    c.done = c.stopped = c.ready = c.failed = FALSE;
+    ext_image_copy_capture_session_v1_add_listener( session, &cap_session_listener, &c );
+    if ( cap_wait( q, &c.done, &c.stopped, 0 ) && c.fmt >= 0 && c.w > 0 && c.h > 0 ) {
+	int stride = c.w * 4, size = stride * c.h;
+	int fd = memfd_create( "qt3-wl-capture", MFD_CLOEXEC );
+	void *data = MAP_FAILED;
+	if ( fd >= 0 && ftruncate( fd, size ) == 0 )
+	    data = mmap( 0, size, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0 );
+	if ( data != MAP_FAILED ) {
+	    wl_shm_pool *pool = wl_shm_create_pool( shm, fd, size );
+	    wl_buffer *buffer = wl_shm_pool_create_buffer( pool, 0, c.w, c.h, stride, c.fmt );
+	    wl_shm_pool_destroy( pool );
+	    ext_image_copy_capture_frame_v1 *frame = ext_image_copy_capture_session_v1_create_frame( session );
+	    ext_image_copy_capture_frame_v1_add_listener( frame, &cap_frame_listener, &c );
+	    ext_image_copy_capture_frame_v1_attach_buffer( frame, buffer );
+	    ext_image_copy_capture_frame_v1_damage_buffer( frame, 0, 0, c.w, c.h );
+	    ext_image_copy_capture_frame_v1_capture( frame );
+	    if ( cap_wait( q, &c.ready, &c.failed, &c.stopped ) ) {
+		// XRGB8888/ARGB8888: 0xAARRGGBB in a little-endian word, as
+		// a 32-bit QImage
+		img.create( c.w, c.h, 32 );
+		const uchar *row = (const uchar*)data;
+		for ( int y = 0; y < c.h; y++, row += stride ) {
+		    const Q_UINT32 *in = (const Q_UINT32*)row;
+		    QRgb *out = (QRgb*)img.scanLine( y );
+		    for ( int x = 0; x < c.w; x++ )
+			out[x] = in[x] | 0xff000000;
+		}
+	    }
+	    ext_image_copy_capture_frame_v1_destroy( frame );
+	    wl_buffer_destroy( buffer );
+	    munmap( data, size );
+	}
+	if ( fd >= 0 )
+	    close( fd );
+    }
+    ext_image_copy_capture_session_v1_destroy( session );
+    ext_image_capture_source_v1_destroy( src );
+    wl_proxy_wrapper_destroy( srcmgr );
+    wl_proxy_wrapper_destroy( capmgr );
+    wl_proxy_wrapper_destroy( shm );
+    wl_display_roundtrip_queue( wl->display, q );
+    wl_event_queue_destroy( q );
+    return img;
+}
+
+// the part r of the layout (QDesktopWidget's coordinates), the outputs at
+// their places, black between them; null without the protocol
+QImage qt_wl_grab_screen( const QRect &r )
+{
+    if ( !wl || !wl->capsrcmgr || !wl->capmgr || !r.isValid() )
+	return QImage();
+    QImage result( r.width(), r.height(), 32 );
+    result.fill( qRgb( 0, 0, 0 ) );
+    bool any = FALSE;
+    for ( QPtrListIterator<QWlOutput> it( wl->outputs ); it.current(); ++it ) {
+	QWlOutput *o = it.current();
+	QRect place = o->logical;
+	if ( !place.isValid() || !place.intersects( r ) )
+	    continue;
+	QImage img = capture_output( o );
+	if ( img.isNull() )
+	    continue;
+	if ( img.size() != place.size() )   // a scale: the layout's size
+	    img = img.smoothScale( place.width(), place.height() );
+	QRect part = place & r;
+	for ( int y = part.top(); y <= part.bottom(); y++ ) {
+	    const QRgb *in = (const QRgb*)img.scanLine( y - place.y() ) + ( part.x() - place.x() );
+	    QRgb *out = (QRgb*)result.scanLine( y - r.y() ) + ( part.x() - r.x() );
+	    memcpy( out, in, part.width() * sizeof( QRgb ) );
+	}
+	any = TRUE;
+    }
+    return any ? result : QImage();
+}
+
 static void registry_global( void *, wl_registry *reg, uint32_t name, const char *iface,
 			     uint32_t version )
 {
@@ -2866,6 +3039,12 @@ static void registry_global( void *, wl_registry *reg, uint32_t name, const char
 	wl_seat_add_listener( wl->seat, &seat_listener, 0 );
     } else if ( !strcmp( iface, wl_output_interface.name ) ) {
 	add_output( reg, name, version );
+    } else if ( !strcmp( iface, ext_output_image_capture_source_manager_v1_interface.name ) && !wl->capsrcmgr ) {
+	wl->capsrcmgr = (ext_output_image_capture_source_manager_v1*)wl_registry_bind( reg, name,
+	    &ext_output_image_capture_source_manager_v1_interface, 1 );
+    } else if ( !strcmp( iface, ext_image_copy_capture_manager_v1_interface.name ) && !wl->capmgr ) {
+	wl->capmgr = (ext_image_copy_capture_manager_v1*)wl_registry_bind( reg, name,
+	    &ext_image_copy_capture_manager_v1_interface, 1 );
     } else if ( !strcmp( iface, zxdg_output_manager_v1_interface.name ) && !wl->xoutmgr ) {
 	wl->xoutmgr = (zxdg_output_manager_v1*)wl_registry_bind( reg, name, &zxdg_output_manager_v1_interface,
 								  QMIN( version, 3u ) );

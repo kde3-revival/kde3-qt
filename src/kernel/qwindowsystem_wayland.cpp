@@ -123,12 +123,13 @@ struct QWlWindow {
     QString title;
     kde3_toplevel_v1 *k3;       // kwin_wayland: position, type, states
     uint wm_id;                 // kwin_wayland: the id in kde3_wm_v1 (0: not known)
+    uint surface_serial;        // a new one for every wl_surface (qt_wl_window_surface())
 
     QWlWindow( int i ) : id( i ), popup( FALSE ), grab( FALSE ), surface( 0 ), xsurface( 0 ),
 	toplevel( 0 ), xpopup( 0 ), deco( 0 ), parent( 0 ), mem( 0 ), mw( 0 ), mh( 0 ),
 	mapped( FALSE ), configured( FALSE ), dirty( FALSE ), frame_pending( FALSE ),
 	cfg_serial( 0 ), need_ack( FALSE ), cfg_w( 0 ), cfg_h( 0 ), cfg_pending( FALSE ),
-	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 ), k3( 0 ), wm_id( 0 )
+	maximized( FALSE ), activated( FALSE ), resizing( FALSE ), map_order( 0 ), frame_cb( 0 ), k3( 0 ), wm_id( 0 ), surface_serial( 0 )
     { memset( bufs, 0, sizeof(bufs) ); }
 };
 
@@ -586,6 +587,29 @@ uint qt_wl_window_id( WId wid )
 
 static void k3_describe( QWlWindow *win, QWidget *w );
 
+// A foreign subsurface under a top-level of ours (wpepart's web view: WebKit's
+// frames, no copy through Qt): the top-level's wl_surface, 0 while it is not
+// mapped.  *serial changes with every new surface (Qt makes one each time
+// the window is shown): a subsurface of the old one is gone with it.
+wl_surface *qt_wl_window_surface( WId wid, uint *serial )
+{
+    QWlWindow *win = ( wl && !WL_INTERNAL ) ? find_window( (int)wid, FALSE ) : 0;
+    if ( serial )
+	*serial = win && win->surface ? win->surface_serial : 0;
+    return win && win->mapped ? win->surface : 0;
+}
+
+// A subsurface's new position takes effect with its parent's next commit:
+// one now, without a new buffer of ours.
+void qt_wl_commit_window( WId wid )
+{
+    QWlWindow *win = ( wl && !WL_INTERNAL ) ? find_window( (int)wid, FALSE ) : 0;
+    if ( win && win->mapped && win->surface && win->configured ) {
+	wl_surface_commit( win->surface );
+	flush_display();
+    }
+}
+
 // kdelibs (KWin::setType(), KWin::setState() of a window of ours): the
 // type (-1: unchanged) and the states in mask, sent now if it is mapped,
 // else when it is
@@ -799,6 +823,8 @@ static void map_window( QWlWindow *win, QWidget *w )
     }
     win->surface = wl_compositor_create_surface( wl->compositor );
     wl_surface_set_user_data( win->surface, win );
+    static uint surface_serials = 0;
+    win->surface_serial = ++surface_serials;
     win->xsurface = xdg_wm_base_get_xdg_surface( wl->wmbase, win->surface );
     xdg_surface_add_listener( win->xsurface, &xsurface_listener, win );
     bool popup = is_popup( w );

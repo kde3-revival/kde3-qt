@@ -1431,7 +1431,15 @@ void QWidget::scroll_wl( int dx, int dy, const QRect& r )
 
     if ( w > 0 && h > 0 ) {
 	QGfx * mygfx=graphicsContext_wl( FALSE );
-	mygfx->setClipDeviceRegion( scrollRegion );
+	// the gfx paints into the top level's backing store: its device
+	// coordinates are the backing store's, the regions here the screen's
+	// (with the screen's, the copy fell mostly outside the window: only
+	// the strips scrolled in were painted, the rest stood still)
+	QRegion clip = scrollRegion;
+	QRect backing = qt_wl_backing_rect( topLevelWidget() );
+	if ( backing.isValid() )
+	    clip.translate( -backing.x(), -backing.y() );
+	mygfx->setClipDeviceRegion( clip );
 	mygfx->scroll(x2,y2,w,h,x1,y1);
 	delete mygfx;
     }

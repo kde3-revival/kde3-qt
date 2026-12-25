@@ -2874,10 +2874,22 @@ static void cap_buffer_size( void *d, ext_image_copy_capture_session_v1 *, uint3
     QWlCapture *c = (QWlCapture*)d;
     c->w = w; c->h = h;
 }
+// the 32-bit formats we read: XRGB8888 best, then ARGB8888, then the BGR
+// ones (wlroots' GLES2 renderer offers only XBGR8888)
+static int cap_format_rank( uint32_t f )
+{
+    switch ( f ) {
+    case WL_SHM_FORMAT_XRGB8888: return 4;
+    case WL_SHM_FORMAT_ARGB8888: return 3;
+    case WL_SHM_FORMAT_XBGR8888: return 2;
+    case WL_SHM_FORMAT_ABGR8888: return 1;
+    }
+    return 0;
+}
 static void cap_shm_format( void *d, ext_image_copy_capture_session_v1 *, uint32_t f )
 {
     QWlCapture *c = (QWlCapture*)d;
-    if ( f == WL_SHM_FORMAT_XRGB8888 || ( f == WL_SHM_FORMAT_ARGB8888 && c->fmt < 0 ) )
+    if ( cap_format_rank( f ) > ( c->fmt < 0 ? 0 : cap_format_rank( c->fmt ) ) )
 	c->fmt = f;
 }
 static void cap_dmabuf_device( void *, ext_image_copy_capture_session_v1 *, wl_array * ) {}
@@ -2966,14 +2978,21 @@ static QImage capture_output( QWlOutput *o )
 	    ext_image_copy_capture_frame_v1_capture( frame );
 	    if ( cap_wait( q, &c.ready, &c.failed, &c.stopped ) ) {
 		// XRGB8888/ARGB8888: 0xAARRGGBB in a little-endian word, as
-		// a 32-bit QImage
+		// a 32-bit QImage; XBGR8888/ABGR8888: 0xAABBGGRR
+		const bool bgr = c.fmt == WL_SHM_FORMAT_XBGR8888 || c.fmt == WL_SHM_FORMAT_ABGR8888;
 		img.create( c.w, c.h, 32 );
 		const uchar *row = (const uchar*)data;
 		for ( int y = 0; y < c.h; y++, row += stride ) {
 		    const Q_UINT32 *in = (const Q_UINT32*)row;
 		    QRgb *out = (QRgb*)img.scanLine( y );
-		    for ( int x = 0; x < c.w; x++ )
-			out[x] = in[x] | 0xff000000;
+		    if ( bgr )
+			for ( int x = 0; x < c.w; x++ ) {
+			    const Q_UINT32 p = in[x];
+			    out[x] = 0xff000000 | ( p & 0x0000ff00 ) | ( ( p & 0xff ) << 16 ) | ( ( p >> 16 ) & 0xff );
+			}
+		    else
+			for ( int x = 0; x < c.w; x++ )
+			    out[x] = in[x] | 0xff000000;
 		}
 	    }
 	    ext_image_copy_capture_frame_v1_destroy( frame );

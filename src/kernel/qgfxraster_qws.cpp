@@ -1668,12 +1668,16 @@ inline void QRect::setCoords( int xp1, int yp1, int xp2, int yp2 )
     }
   \endcode
 */
+// "infinitely" far for inClip()'s rectangles outside the clip region:
+// far beyond any screen, and x + 2 * QGFX_FAR still an int
+static const int QGFX_FAR = 1 << 24;
+
 bool QGfxRasterBase::inClip(int x, int y, QRect* cr, bool known_to_be_outside)
 {
     if ( !ncliprect ) {
 	// No rectangles.
 	if ( cr )
-	    *cr = QRect(x-4000,y-4000,8000,8000);
+	    *cr = QRect(x-QGFX_FAR,y-QGFX_FAR,2*QGFX_FAR,2*QGFX_FAR);
 	return FALSE;
     }
 
@@ -1744,7 +1748,7 @@ bool QGfxRasterBase::inClip(int x, int y, QRect* cr, bool known_to_be_outside)
 		// (x,y) is after last rectangle on band
 		if ( cr )
 		    cr->setCoords(cursorRect->right()+1,
-			    cursorRect->top(),y+4000,
+			    cursorRect->top(),x+QGFX_FAR,
 			    cursorRect->bottom());
 		return FALSE;
 	    }
@@ -1753,10 +1757,11 @@ bool QGfxRasterBase::inClip(int x, int y, QRect* cr, bool known_to_be_outside)
 	search=TRUE;
     }
 
-    // The "4000" below are infinitely large rectangles, made small enough
-    // to let surrounding alrogithms work of small integers. It means that
-    // in rare cases some extra calls may be made to this function, but that
-    // will make no measurable difference in performance.
+    // The QGFX_FAR below make infinitely large rectangles, small enough
+    // to let surrounding algorithms work with plain ints.  (They were 4000,
+    // and one used y for x: a blit right of x = y + 4000 or 4000 pixels
+    // past a clip rectangle -- a window across two 2560 pixel wide
+    // monitors -- never advanced, an endless loop.)
 
     /*
 	(x,y) will be in one of these characteristic places:
@@ -1822,29 +1827,29 @@ bool QGfxRasterBase::inClip(int x, int y, QRect* cr, bool known_to_be_outside)
 	if ( y < tcr.top() && clipcursor == 0) {
 	    // PLACE 1
 //qDebug("PLACE 1");
-	    cr->setCoords( x-4000,y-4000,x+4000,tcr.top()-1 );
+	    cr->setCoords( x-QGFX_FAR,y-QGFX_FAR,x+QGFX_FAR,tcr.top()-1 );
 	} else if ( clipcursor == (int)ncliprect-1 && y>tcr.bottom() ) {
 	    // PLACE 7
 //qDebug("PLACE 7");
-	    cr->setCoords( x-4000,tcr.bottom()+1,x+4000,y+4000 );
+	    cr->setCoords( x-QGFX_FAR,tcr.bottom()+1,x+QGFX_FAR,y+QGFX_FAR );
 	} else if ( clipcursor == (int)ncliprect-1 && x > tcr.right() ) {
 	    // PLACE 6
 //qDebug("PLACE 6");
-	    cr->setCoords( tcr.right()+1,tcr.top(),x+4000,y+4000 );
+	    cr->setCoords( tcr.right()+1,tcr.top(),x+QGFX_FAR,y+QGFX_FAR );
 	} else if ( clipcursor == 0 ) {
 	    // PLACE 2
 //qDebug("PLACE 2");
-	    cr->setCoords( x-4000,y-4000,tcr.left()-1,tcr.bottom() );
+	    cr->setCoords( x-QGFX_FAR,y-QGFX_FAR,tcr.left()-1,tcr.bottom() );
 	} else {
 	    const QRect &prev_tcr = *(cursorRect-1);
 	    if ( prev_tcr.bottom() < y && tcr.top() > y) {
 		// found a new place
 //qDebug("PLACE new");
-		cr->setCoords( x-4000,prev_tcr.bottom()+1, x+4000,tcr.top()-1 );
+		cr->setCoords( x-QGFX_FAR,prev_tcr.bottom()+1, x+QGFX_FAR,tcr.top()-1 );
 	    } else if ( prev_tcr.bottom() < y && tcr.left() > x) {
 		// PLACE 3
 //qDebug("PLACE 3");
-		cr->setCoords( x-4000,tcr.top(), tcr.left()-1,tcr.bottom() );
+		cr->setCoords( x-QGFX_FAR,tcr.top(), tcr.left()-1,tcr.bottom() );
 	    } else {
 		if ( prev_tcr.y() == tcr.y() ) {
 		    // PLACE 4
@@ -1855,7 +1860,7 @@ bool QGfxRasterBase::inClip(int x, int y, QRect* cr, bool known_to_be_outside)
 		    // PLACE 5
 //qDebug("PLACE 5");
 		    cr->setCoords( prev_tcr.right()+1, prev_tcr.y(),
-				       prev_tcr.right()+4000, prev_tcr.bottom() );
+				       prev_tcr.right()+QGFX_FAR, prev_tcr.bottom() );
 		}
 	    }
 	}

@@ -899,7 +899,14 @@ void QWidget::setWindowState_wl(uint newstate)
 		wl()->qwsManager->maximize();
 	    else
 #endif
-		setGeometry( qt_maxWindowRect );
+		{
+		// its monitor's area, until the compositor maximizes it (the
+		// whole desktop spans all monitors: a window across them)
+		QRect area = qApp->desktop()->availableGeometry( qApp->desktop()->screenNumber( this ));
+		if ( area.isEmpty())
+		    area = qt_maxWindowRect;
+		setGeometry( area );
+		}
 	    if ( !resized )
 		clearWState( WState_Resized );
 	} else { //normal
